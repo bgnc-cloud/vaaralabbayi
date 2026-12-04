@@ -378,8 +378,13 @@ window.VIPL_PL = (function () {
 //       state filter); pages without allowAll always show one state.
 //   districtsOf(fbcSb, stateId[, columns]) -> that state's districts, sorted by name
 //   regionsOf(districts) -> distinct non-empty district regions, sorted by name
-//   stateSelectHtml(states, state, id[, { allowAll }]) / bindStateSelect(id) -> a picker that
-//       reloads with ?state= ("All States" first when allowAll; selected when state is null)
+//   stateSelectHtml(states, state, id[, { allowAll }]) / bindStateSelect(id[, { confirmSwitch, messageEl }])
+//       -> a picker that reloads with ?state= ("All States" first when allowAll; selected when
+//       state is null). Pass an id/name without "state" in it on pages with forms, so browser
+//       autofill does not take it for an address field. Only a change a person makes counts:
+//       a change with no click, tap or key on the picker (browser autofill) is undone. With
+//       confirmSwitch, a function returning a message when switching would lose work (or '' if
+//       not), the page asks inline in messageEl before it reloads.
 //   scopeName(state) -> the state's name, or "All States"
 //   notFoundHtml(code, states[, { allowAll }]) -> message with a link to each known state
 window.VIPL_FBC_GEO = (function () {
@@ -423,13 +428,58 @@ window.VIPL_FBC_GEO = (function () {
 
   function stateSelectHtml(states, state, id, opts) {
     const all = opts && opts.allowAll ? `<option value="${ALL_STATES_CODE}"${state ? '' : ' selected'}>All States</option>` : '';
-    return `<select id="${esc(id)}" aria-label="State">${all}${(states || []).map(s =>
+    return `<select id="${esc(id)}" name="${esc(id)}" autocomplete="off" aria-label="State">${all}${(states || []).map(s =>
       `<option value="${esc(s.code)}"${state && s.id === state.id ? ' selected' : ''}>${esc(s.name)} (${esc(s.code)})</option>`).join('')}</select>`;
   }
 
-  function bindStateSelect(id) {
+  function bindStateSelect(id, opts) {
     const sel = document.getElementById(id);
-    if (sel) sel.onchange = () => { location.assign(urlForState(sel.value)); };
+    if (!sel) return;
+    const shown = sel.value;   // the state this page is showing
+    const msgEl = opts && opts.messageEl ? opts.messageEl : null;
+    let lastGesture = 0;
+    ['pointerdown', 'mousedown', 'touchstart', 'keydown'].forEach(ev => sel.addEventListener(ev, () => { lastGesture = Date.now(); }));
+
+    function clearMsg() { if (msgEl) { msgEl.replaceChildren(); msgEl.hidden = true; } }
+    function stay() { sel.value = shown; clearMsg(); }
+    function isAutofilled() {
+      for (const q of [':autofill', ':-webkit-autofill']) { try { if (sel.matches(q)) return true; } catch (e) { /* selector not supported */ } }
+      return false;
+    }
+    // A person changing the picker has just clicked, tapped or pressed a key on it, and focus is
+    // on it (or nowhere, as after a native picker closes). Autofill changes it while the person
+    // is typing in another field.
+    function byPerson() {
+      const active = document.activeElement;
+      const focusOk = active === sel || !active || active === document.body;
+      return !isAutofilled() && focusOk && Date.now() - lastGesture < 30000;
+    }
+
+    sel.addEventListener('change', () => {
+      if (sel.value === shown) { clearMsg(); return; }
+      if (!byPerson()) { stay(); return; }
+      const warn = opts && typeof opts.confirmSwitch === 'function' ? opts.confirmSwitch() : '';
+      if (!warn || !msgEl) { location.assign(urlForState(sel.value)); return; }
+      // Ask inline before losing work.
+      const target = sel.value;
+      const label = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : target;
+      msgEl.replaceChildren();
+      msgEl.hidden = false;
+      msgEl.setAttribute('role', 'alert');
+      const p = document.createElement('div');
+      p.textContent = `${warn} Switch to ${label}?`;
+      const go = document.createElement('button');
+      go.type = 'button'; go.textContent = `Switch to ${label}`;
+      go.addEventListener('click', () => location.assign(urlForState(target)));
+      const no = document.createElement('button');
+      no.type = 'button'; no.textContent = 'Stay here';
+      no.addEventListener('click', () => { stay(); sel.focus(); });
+      const btns = document.createElement('div');
+      btns.style.cssText = 'display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;';
+      btns.append(go, no);
+      msgEl.append(p, btns);
+      no.focus();
+    });
   }
 
   function notFoundHtml(code, states, opts) {

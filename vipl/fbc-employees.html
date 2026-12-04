@@ -86,6 +86,18 @@
     font-size: 12.5px; color: #92620F; margin-bottom: 12px; line-height: 1.5;
   }
   .crossWarning b { font-weight: 800; }
+  /* Inline questions: switching state with unsaved hire details; a phone/email that already belongs to an employee. */
+  .scopeMsg, .dupWarning {
+    background: #FBF1DE; border: 1px solid #F0D9A8; border-radius: 8px; padding: 10px 12px;
+    font-size: 12.5px; color: #92620F; margin: 8px 0 12px; line-height: 1.5;
+  }
+  .scopeMsg b, .dupWarning b { font-weight: 800; }
+  .dupActions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .scopeMsg button, .hireFormFields .dupWarning button {
+    padding: 7px 12px; border-radius: 8px; border: 1px solid #C98A2B; background: #fff; color: #92620F;
+    font-weight: 700; font-size: 12.5px; cursor: pointer; margin: 0;
+  }
+  .dupWarning a { color: #92620F; font-weight: 700; }
 
   .accessBox { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 40px; text-align: center; max-width: 480px; margin: 40px auto; }
   .accessBox .emoji { font-size: 40px; margin-bottom: 12px; }
@@ -166,6 +178,146 @@
   function stepsFor(role) {
     const steps = ROLE_GEO_STEPS[role] || [];
     return PAGE_STATE ? steps.filter(s => s !== 'state') : steps;
+  }
+  // Unsaved work in the hire form: switching state reloads the page, so it asks first.
+  function hasHireData() {
+    const typed = ['hireName', 'hirePhone', 'hireEmail', 'hireEmergency'].some(id => {
+      const el = document.getElementById(id);
+      return el && el.value.trim();
+    });
+    return typed || !!(SELECTED_EXISTING_EMPLOYEE && document.getElementById('empList'));
+  }
+
+  // ── Same person already an FBC employee? ──
+  // Before a new employee is created, the typed phone or email is compared with every FBC
+  // employee: those holding a seat now (get-fbc-roster) and those without one
+  // (get-available-fbc-employees). Phones compare on their last 10 digits, emails ignoring case.
+  // Read-only: nothing is written until the HR user chooses what to do.
+  const ROSTER_ENDPOINT = FBC_URL + '/functions/v1/get-fbc-roster';
+  let ROSTER = null;              // [{ position_id, employee_id, full_name, employee_code, phone, email }], null until loaded
+  let AVAILABLE_LOADED = false;   // AVAILABLE_EMPLOYEES has been loaded (it may be empty)
+  let DUP_ACK_KEY = '';           // phone/email the HR user confirmed belongs to a different person
+  let DUP_TOKEN = 0;              // ignores replies for an older check
+  let PRESELECT_EMPLOYEE_ID = null;
+  const phoneKey = p => { const d = String(p || '').replace(/\D/g, ''); return d.length >= 10 ? d.slice(-10) : ''; };
+  const emailKey = e => String(e || '').trim().toLowerCase();
+  const contactKey = (phone, email) => [phoneKey(phone), emailKey(email)].join('|');
+
+  async function postWithSession(endpoint) {
+    const { data: { session } } = await VIPL.sb.auth.getSession();
+    if (!session) throw new Error('Session expired — please sign in again.');
+    const res = await fetch(endpoint, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ access_token: session.access_token }),
+    });
+    const result = await res.json();
+    if (!res.ok) throw new Error(result.error || 'Request failed');
+    return result;
+  }
+  async function loadAvailableEmployees() {
+    if (AVAILABLE_LOADED) return;
+    const result = await postWithSession(AVAILABLE_EMPLOYEES_ENDPOINT);
+    AVAILABLE_EMPLOYEES = result.employees || [];
+    AVAILABLE_LOADED = true;
+  }
+  async function loadRoster() {
+    if (ROSTER) return;
+    const result = await postWithSession(ROSTER_ENDPOINT);
+    ROSTER = result.roster || [];
+  }
+
+  // { kind: 'available' | 'seated', employee, field: 'phone' | 'email' | 'phone and email' } or null.
+  // Throws if the employee lists cannot be loaded.
+  async function findExistingEmployee(phone, email) {
+    const pk = phoneKey(phone), ek = emailKey(email);
+    if (!pk && !ek) return null;
+    await Promise.all([loadAvailableEmployees(), loadRoster()]);
+    const fieldOf = e => {
+      const p = pk && phoneKey(e.phone) === pk, m = ek && emailKey(e.email) === ek;
+      return p && m ? 'phone and email' : p ? 'phone' : m ? 'email' : '';
+    };
+    const free = AVAILABLE_EMPLOYEES.find(fieldOf);
+    if (free) return { kind: 'available', employee: free, field: fieldOf(free) };
+    const seated = ROSTER.find(fieldOf);
+    if (seated) return { kind: 'seated', employee: seated, field: fieldOf(seated) };
+    return null;
+  }
+
+  // "AP-ZM-KRI-01 — Krishna district, Andhra Pradesh" for a seat id, or '' if it cannot be read.
+  async function seatLabel(positionId) {
+    if (!positionId) return '';
+    const { data, error } = await fbcSb.from('fbc_positions')
+      .select('position_code, states(name), districts(name), revenue_divisions(name), mandals(name), villages(name)')
+      .eq('id', positionId).maybeSingle();
+    if (error || !data) return '';
+    return `${data.position_code} — ${geoLabel({
+      state_name: data.states ? data.states.name : '', district_name: data.districts ? data.districts.name : '',
+      revenue_division_name: data.revenue_divisions ? data.revenue_divisions.name : '',
+      mandal_name: data.mandals ? data.mandals.name : '', village_name: data.villages ? data.villages.name : '',
+    })}`;
+  }
+
+  function clearDupWarning() {
+    const box = document.getElementById('newEmpDupWarning');
+    if (box) { box.innerHTML = ''; box.hidden = true; }
+  }
+
+  async function renderDupWarning(match, key) {
+    const box = document.getElementById('newEmpDupWarning');
+    if (!box) return;
+    const e = match.employee;
+    const who = `<b>${escapeHtml(e.full_name || 'An employee')}</b>${e.employee_code ? ` (${escapeHtml(e.employee_code)})` : ''}`;
+    let seatText, actions;
+    if (match.kind === 'available') {
+      seatText = e.last_position
+        ? `No current seat — last held ${escapeHtml(e.last_position.position_code)}${e.last_position.end_date ? ` until ${escapeHtml(e.last_position.end_date)}` : ''}.`
+        : 'No current seat — never appointed yet.';
+      actions = `<button type="button" id="dupUseExisting">Use existing employee instead</button>`;
+    } else {
+      const seat = await seatLabel(e.position_id);
+      seatText = `Current seat: ${seat ? escapeHtml(seat) : 'a filled seat'}. To move them here, use Transfer on the <a href="fbc-dashboard.html">FBC Dashboard</a>.`;
+      actions = '';
+    }
+    if (contactKey(document.getElementById('hirePhone')?.value, document.getElementById('hireEmail')?.value) !== key) return; // typed something else meanwhile
+    box.hidden = false;
+    box.innerHTML = `
+      <div>⚠️ This ${escapeHtml(match.field)} already belongs to ${who}. ${seatText}</div>
+      <div class="dupActions">${actions}<button type="button" id="dupDifferent">It's a different person — keep "New employee"</button></div>`;
+    const useBtn = document.getElementById('dupUseExisting');
+    if (useBtn) useBtn.onclick = () => {
+      PRESELECT_EMPLOYEE_ID = e.id;
+      HIRE_MODE = 'existing';
+      renderHireForm();
+    };
+    document.getElementById('dupDifferent').onclick = () => {
+      DUP_ACK_KEY = key;
+      clearDupWarning();
+      const msg = document.getElementById('hireMsg');
+      if (msg) { msg.style.color = 'var(--g3)'; msg.textContent = 'Noted — this will be hired as a new employee.'; }
+    };
+  }
+
+  // Runs on leaving the phone or email field, and again before a new employee is sent.
+  // Returns true when sending may go ahead.
+  async function checkNewEmployeeContact() {
+    const phone = document.getElementById('hirePhone').value.trim();
+    const email = document.getElementById('hireEmail').value.trim();
+    const key = contactKey(phone, email);
+    const mine = ++DUP_TOKEN;
+    if (key === '|' || key === DUP_ACK_KEY) { clearDupWarning(); return true; }
+    let match;
+    try {
+      match = await findExistingEmployee(phone, email);
+    } catch (e) {
+      if (mine !== DUP_TOKEN) return false;
+      const box = document.getElementById('newEmpDupWarning');
+      if (box) { box.hidden = false; box.innerHTML = `<div>Couldn't check whether this phone or email already belongs to an FBC employee: ${escapeHtml(e.message)}. Try again in a moment.</div>`; }
+      return false;
+    }
+    if (mine !== DUP_TOKEN) return false;
+    if (!match) { clearDupWarning(); return true; }
+    await renderDupWarning(match, key);
+    return false;
   }
   const VIPL_ROLE_LABELS = {
     super_admin: 'Super Admin', admin: 'Admin', hr_manager: 'HR Manager',
@@ -386,6 +538,7 @@
   function renderNewEmployeeBody() {
     document.getElementById('modeBody').innerHTML = `
       <div id="newEmpCrossWarning"></div>
+      <div class="dupWarning" id="newEmpDupWarning" role="alert" hidden></div>
       <div class="formRow"><label>Full name *</label><input type="text" id="hireName" placeholder="Full name"></div>
       <div class="formGrid">
         <div class="formRow"><label>Phone</label><input type="tel" id="hirePhone" placeholder="Phone number"></div>
@@ -402,6 +555,7 @@
     const checkNow = async () => {
       const email = document.getElementById('hireEmail').value.trim();
       const phone = document.getElementById('hirePhone').value.trim();
+      checkNewEmployeeContact();
       const match = await checkViplCoreDuplicate(email, phone);
       renderCrossWarning('newEmpCrossWarning', match);
     };
@@ -414,17 +568,7 @@
     body.innerHTML = `<div class="noneMsg">Loading available employees…</div>`;
     document.getElementById('hireSubmitBtn').disabled = true;
 
-    if (!AVAILABLE_EMPLOYEES.length) {
-      const { data: { session } } = await VIPL.sb.auth.getSession();
-      try {
-        const res = await fetch(AVAILABLE_EMPLOYEES_ENDPOINT, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ access_token: session.access_token }),
-        });
-        const result = await res.json();
-        if (res.ok) AVAILABLE_EMPLOYEES = result.employees || [];
-      } catch (e) {}
-    }
+    try { await loadAvailableEmployees(); } catch (e) { /* shown as "no available employees" below */ }
 
     if (!AVAILABLE_EMPLOYEES.length) {
       body.innerHTML = `<div class="noneMsg">No available employees right now — everyone is currently appointed somewhere. Use "New employee" instead.</div>`;
@@ -438,6 +582,18 @@
     `;
     document.getElementById('empSearch').oninput = (e) => renderEmpList(e.target.value);
     renderEmpList('');
+
+    // Came from "Use existing employee instead": show and select that employee.
+    if (PRESELECT_EMPLOYEE_ID) {
+      const emp = AVAILABLE_EMPLOYEES.find(e => e.id === PRESELECT_EMPLOYEE_ID);
+      PRESELECT_EMPLOYEE_ID = null;
+      if (emp) {
+        document.getElementById('empSearch').value = emp.employee_code || '';
+        renderEmpList(emp.employee_code || '');
+        const row = document.querySelector(`#empList .empRow[data-id="${CSS.escape(emp.id)}"]`);
+        if (row) row.click();
+      }
+    }
   }
 
   function renderEmpList(query) {
@@ -469,6 +625,8 @@
   }
 
   function resetFlow() {
+    DUP_ACK_KEY = '';
+    DUP_TOKEN++;
     SELECTION = emptySelection();
     MATCHED_POSITION = null;
     HIRE_MODE = 'new';
@@ -487,6 +645,14 @@
     const hire_date = document.getElementById('hireDate').value;
     const emergency_contact = document.getElementById('hireEmergency').value.trim();
     if (!full_name) { msg.style.color = '#C0392B'; msg.textContent = 'Full name is required.'; return; }
+    // Never create a second record for someone already on the books without the HR user saying so.
+    const btn = document.getElementById('hireSubmitBtn');
+    btn.disabled = true;
+    msg.style.color = 'var(--g3)'; msg.textContent = 'Checking for an existing employee…';
+    const clear = await checkNewEmployeeContact();
+    btn.disabled = false;
+    if (!clear) { msg.style.color = '#C0392B'; msg.textContent = 'Not sent — see the note above the form.'; return; }
+    msg.textContent = '';
     await doSubmit({ full_name, phone: phone || null, email: email || null, hire_date: hire_date || null, emergency_contact: emergency_contact || null });
   }
 
@@ -516,6 +682,8 @@
       msg.style.color = 'var(--green)';
       msg.textContent = `Done! ${result.employee.employee_code} — ${result.employee.full_name} — now in ${result.position_code}.`;
       AVAILABLE_EMPLOYEES = [];
+      AVAILABLE_LOADED = false;
+      ROSTER = null;
       await loadVacantPositions();
       setTimeout(resetFlow, 1800);
     } catch (e) {
@@ -578,8 +746,9 @@
     el.innerHTML = `
       <div class="hireCard">
         <div class="stepBlock">
-          <label class="stepLabel" for="stateSelect">State</label>
-          ${GEO.stateSelectHtml(PAGE_STATES, PAGE_STATE, 'stateSelect', { allowAll: true })}
+          <label class="stepLabel" for="fbcSeatScope">State</label>
+          ${GEO.stateSelectHtml(PAGE_STATES, PAGE_STATE, 'fbcSeatScope', { allowAll: true })}
+          <div class="scopeMsg" id="fbcSeatScopeMsg" hidden></div>
         </div>
         <div class="stepBlock">
           <label class="stepLabel">Which role are you hiring for?</label>
@@ -594,7 +763,12 @@
         <div id="hireFormArea"></div>
       </div>
     `;
-    GEO.bindStateSelect('stateSelect');
+    // Id/name without "state" and autocomplete off, so autofill leaves it alone; only a person's
+    // change reloads, and unsaved hire details are confirmed inline first (see shell.js).
+    GEO.bindStateSelect('fbcSeatScope', {
+      messageEl: document.getElementById('fbcSeatScopeMsg'),
+      confirmSwitch: () => hasHireData() ? 'The hire form has details that will be lost.' : '',
+    });
     document.getElementById('roleSelect').onchange = (e) => {
       SELECTION = emptySelection(e.target.value);
       MATCHED_POSITION = null;
