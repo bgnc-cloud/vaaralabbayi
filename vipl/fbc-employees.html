@@ -138,13 +138,23 @@
 
   // CRM (Subscriber Monitoring) is a separate chain parallel to the operational
   // CEO->BD->ZM->RM->BDM->MM->FO hierarchy: CRM Head (state) -> CRM District
-  // (28) -> CRM Regional Manager (82, one per revenue division). No village level.
+  // (one per district) -> CRM Regional Manager (one per revenue division). No village level.
+  // Every role starts with the state (FBC Network holds more than one), then narrows down.
+  // Each step is matched by id, so same-named places in different states or districts stay apart.
   const ROLE_GEO_STEPS = {
-    CEO: [], BD: [], ZM: ['district'], RM: ['district', 'division'], BDM: ['district', 'division', 'mandal'],
-    MM: ['district', 'division', 'mandal', 'village'], FO: ['district', 'division', 'mandal', 'village'],
-    CRM_HD: [], CRM_DT: ['district'], CRM_RM: ['district', 'division'],
+    CEO: ['state'], BD: ['state'], ZM: ['state', 'district'], RM: ['state', 'district', 'division'],
+    BDM: ['state', 'district', 'division', 'mandal'],
+    MM: ['state', 'district', 'division', 'mandal', 'village'], FO: ['state', 'district', 'division', 'mandal', 'village'],
+    CRM_HD: ['state'], CRM_DT: ['state', 'district'], CRM_RM: ['state', 'district', 'division'],
   };
-  const STEP_LABELS = { district: 'District', division: 'Revenue Division', mandal: 'Mandal', village: 'Village' };
+  const STEP_ORDER = ['state', 'district', 'division', 'mandal', 'village'];
+  const STEP_LABELS = { state: 'State', district: 'District', division: 'Revenue Division', mandal: 'Mandal', village: 'Village' };
+  // Step -> [id field, name field] on ALL_VACANT rows.
+  const STEP_FIELDS = {
+    state: ['state_id', 'state_name'], district: ['district_id', 'district_name'],
+    division: ['revenue_division_id', 'revenue_division_name'], mandal: ['mandal_id', 'mandal_name'], village: ['village_id', 'village_name'],
+  };
+  const emptySelection = role => ({ role: role || '', state: '', district: '', division: '', mandal: '', village: '' });
   const VIPL_ROLE_LABELS = {
     super_admin: 'Super Admin', admin: 'Admin', hr_manager: 'HR Manager',
     director_1: 'Director', director_2: 'Director', accountant: 'Accountant',
@@ -153,7 +163,7 @@
   };
 
   let ALL_VACANT = [];
-  let SELECTION = { role: '', district: '', division: '', mandal: '', village: '' };
+  let SELECTION = emptySelection();
   let MATCHED_POSITION = null;
   let HIRE_MODE = 'new';
   let AVAILABLE_EMPLOYEES = [];
@@ -214,50 +224,38 @@
     el.innerHTML = `<div class="crossWarning">⚠️ This email/phone already belongs to a VIPL Core login account: <b>${match.full_name}</b> — ${VIPL_ROLE_LABELS[match.role] || match.role} (${match.customer_id}). This is fine if it's the same person intentionally holding both roles — just confirming before you proceed.</div>`;
   }
 
-  function uniqueValues(list, key) {
-    return [...new Set(list.map(p => p[key]).filter(Boolean))].sort();
+  // Distinct { id, name } options for a step, sorted by name.
+  function uniqueOptions(list, step) {
+    const [idKey, nameKey] = STEP_FIELDS[step];
+    const byId = new Map();
+    list.forEach(p => { if (p[idKey] && !byId.has(p[idKey])) byId.set(p[idKey], p[nameKey] || '—'); });
+    return [...byId].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, 'en'));
+  }
+
+  // True when the seat matches the role and every chosen step (by id).
+  function matchesSelection(p, sel) {
+    if (sel.role && p.role_code !== sel.role) return false;
+    return STEP_ORDER.every(step => !sel[step] || p[STEP_FIELDS[step][0]] === sel[step]);
   }
 
   function filterBySelection() {
-    return ALL_VACANT.filter(p => {
-      if (SELECTION.role && p.role_code !== SELECTION.role) return false;
-      if (SELECTION.district && p.district_name !== SELECTION.district) return false;
-      if (SELECTION.division && p.revenue_division_name !== SELECTION.division) return false;
-      if (SELECTION.mandal && p.mandal_name !== SELECTION.mandal) return false;
-      if (SELECTION.village && p.village_name !== SELECTION.village) return false;
-      return true;
-    });
-  }
-
-  function geoFieldForStep(step) {
-    if (step === 'district') return 'district_name';
-    if (step === 'division') return 'revenue_division_name';
-    if (step === 'mandal') return 'mandal_name';
-    if (step === 'village') return 'village_name';
-    return null;
+    return ALL_VACANT.filter(p => matchesSelection(p, SELECTION));
   }
 
   function renderFlow() {
     const container = document.getElementById('flowSteps');
     const steps = ROLE_GEO_STEPS[SELECTION.role] || [];
     let html = '';
-    let runningFilter = { role: SELECTION.role };
+    let runningFilter = emptySelection(SELECTION.role);
     for (const step of steps) {
-      const candidatePositions = ALL_VACANT.filter(p => {
-        if (runningFilter.role && p.role_code !== runningFilter.role) return false;
-        if (runningFilter.district && p.district_name !== runningFilter.district) return false;
-        if (runningFilter.division && p.revenue_division_name !== runningFilter.division) return false;
-        if (runningFilter.mandal && p.mandal_name !== runningFilter.mandal) return false;
-        return true;
-      });
-      const key = geoFieldForStep(step);
-      const options = uniqueValues(candidatePositions, key);
+      const candidatePositions = ALL_VACANT.filter(p => matchesSelection(p, runningFilter));
+      const options = uniqueOptions(candidatePositions, step);
       html += `
         <div class="stepBlock">
           <label class="stepLabel">${STEP_LABELS[step]}</label>
           <select data-step="${step}">
             <option value="">Select ${STEP_LABELS[step].toLowerCase()}…</option>
-            ${options.map(o => `<option value="${o}" ${SELECTION[step] === o ? 'selected' : ''}>${o}</option>`).join('')}
+            ${options.map(o => `<option value="${escapeHtml(o.id)}" ${SELECTION[step] === o.id ? 'selected' : ''}>${escapeHtml(o.name)}</option>`).join('')}
           </select>
         </div>
       `;
@@ -269,8 +267,7 @@
       sel.onchange = () => {
         const step = sel.dataset.step;
         SELECTION[step] = sel.value;
-        const order = ['district', 'division', 'mandal', 'village'];
-        order.slice(order.indexOf(step) + 1).forEach(k => SELECTION[k] = '');
+        STEP_ORDER.slice(STEP_ORDER.indexOf(step) + 1).forEach(k => SELECTION[k] = '');
         MATCHED_POSITION = null;
         renderFlow();
         renderMatch();
@@ -343,7 +340,7 @@
     else if (p.mandal_name) parts.push(p.mandal_name + ' mandal');
     else if (p.revenue_division_name) parts.push(p.revenue_division_name + ' division');
     else if (p.district_name) parts.push(p.district_name + ' district');
-    else if (p.state_name) parts.push(p.state_name);
+    if (p.state_name) parts.push(p.state_name);
     return parts.join(', ') || '—';
   }
 
@@ -460,7 +457,7 @@
   }
 
   function resetFlow() {
-    SELECTION = { role: '', district: '', division: '', mandal: '', village: '' };
+    SELECTION = emptySelection();
     MATCHED_POSITION = null;
     HIRE_MODE = 'new';
     SELECTED_EXISTING_EMPLOYEE = null;
@@ -520,7 +517,7 @@
     try {
       data = await fetchAllRows(() => fbcSb
         .from('fbc_positions')
-        .select(`id, position_code, status, fbc_roles(code), states(name), districts(name), revenue_divisions(name), mandals(name), villages(name)`)
+        .select(`id, position_code, status, fbc_roles(code), states(id, name), districts(id, name), revenue_divisions(id, name), mandals(id, name), villages(id, name)`)
         .eq('status', 'vacant')
         .order('position_code'));
     } catch (error) {
@@ -530,11 +527,11 @@
     ALL_VACANT = (data || []).map(p => ({
       id: p.id, position_code: p.position_code,
       role_code: p.fbc_roles ? p.fbc_roles.code : '',
-      state_name: p.states ? p.states.name : '',
-      district_name: p.districts ? p.districts.name : '',
-      revenue_division_name: p.revenue_divisions ? p.revenue_divisions.name : '',
-      mandal_name: p.mandals ? p.mandals.name : '',
-      village_name: p.villages ? p.villages.name : '',
+      state_id: p.states ? p.states.id : null, state_name: p.states ? p.states.name : '',
+      district_id: p.districts ? p.districts.id : null, district_name: p.districts ? p.districts.name : '',
+      revenue_division_id: p.revenue_divisions ? p.revenue_divisions.id : null, revenue_division_name: p.revenue_divisions ? p.revenue_divisions.name : '',
+      mandal_id: p.mandals ? p.mandals.id : null, mandal_name: p.mandals ? p.mandals.name : '',
+      village_id: p.villages ? p.villages.id : null, village_name: p.villages ? p.villages.name : '',
     }));
     if (!BD_DISTRICTS_REQUESTED && ALL_VACANT.some(p => p.role_code === 'BD')) await loadBdDistricts();
   }
@@ -567,7 +564,7 @@
       </div>
     `;
     document.getElementById('roleSelect').onchange = (e) => {
-      SELECTION = { role: e.target.value, district: '', division: '', mandal: '', village: '' };
+      SELECTION = emptySelection(e.target.value);
       MATCHED_POSITION = null;
       HIRE_MODE = 'new';
       SELECTED_EXISTING_EMPLOYEE = null;

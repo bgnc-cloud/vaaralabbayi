@@ -149,7 +149,11 @@
   };
   const STEP_LABELS = { district: 'District', division: 'Revenue Division' };
   const ROLE_ORDER = ['CRM_HD', 'CRM_DT', 'CRM_RM'];
-  const REGION_ORDER = ['Uttarandhra', 'Coastal Andhra', 'Rayalaseema'];
+  // One state at a time, from ?state=CODE (default AP); see VIPL_FBC_GEO in shell.js.
+  // Regions come from that state's districts, so each state shows its own.
+  let STATE = null;
+  let STATES = [];
+  let REGION_ORDER = [];
 
   let CAN_EDIT = false;
   let ALL_POSITIONS = [];
@@ -483,7 +487,7 @@
         id, position_code, status,
         fbc_roles(code),
         states(name), districts(name, region), revenue_divisions(name)
-      `).in('fbc_role_id', CRM_ROLE_IDS).order('position_code')),
+      `).in('fbc_role_id', CRM_ROLE_IDS).eq('state_id', STATE.id).order('position_code')),
       VIPL.sb.auth.getSession(),
     ]);
 
@@ -521,8 +525,23 @@
     }
     CAN_EDIT = CRM_DASH_EDIT_ROLES.includes(role);
 
+    const GEO = window.VIPL_FBC_GEO;
+    const esc = GEO.esc;
+    el.innerHTML = `<div id="dashBody">Loading…</div>`;
+    try {
+      const found = await GEO.resolveState(fbcSb);
+      STATES = found.states;
+      STATE = found.state;
+      if (!STATE) { el.innerHTML = GEO.notFoundHtml(found.code, STATES); return; }
+      REGION_ORDER = GEO.regionsOf(await GEO.districtsOf(fbcSb, STATE.id));
+    } catch (e) {
+      el.innerHTML = `<div class="accessBox"><p>Couldn't load dashboard: ${esc(e.message)}</p></div>`;
+      return;
+    }
+    document.querySelector('.pageTitle').textContent = `CRM Dashboard — ${STATE.name}`;
+
     el.innerHTML = `
-      <div class="scopeNote">✅ Statewide — CRM Head → CRM District (28) → CRM Regional Manager (82).</div>
+      <div class="scopeNote">✅ Statewide — ${esc(STATE.name)}: CRM Head → CRM District → CRM Regional Manager.</div>
       ${!CAN_EDIT ? `<div class="viewOnlyNote">👁️ View-only — Transfer and Terminate are restricted to Super Admin, Admin, and HR Manager.</div>` : ''}
       <div id="dashBody">Loading…</div>
     `;
@@ -539,6 +558,8 @@
     const active = ALL_POSITIONS.filter(p => p.status === 'active').length;
     const byRole = {};
     ALL_POSITIONS.forEach(p => { byRole[p.role_code] = (byRole[p.role_code] || 0) + 1; });
+    // Seat counts per level, from the loaded seats (one CRM District per district, one CRM RM per division).
+    el.querySelector('.scopeNote').textContent = `✅ Statewide — ${STATE.name}: CRM Head (${byRole.CRM_HD || 0}) → CRM District (${byRole.CRM_DT || 0}) → CRM Regional Manager (${byRole.CRM_RM || 0}).`;
 
     document.getElementById('dashBody').innerHTML = `
       <div class="statsGrid">
@@ -547,9 +568,10 @@
         <div class="statBox active"><div class="v">${active}</div><div class="l">Filled</div></div>
       </div>
       <div class="filterBar">
-        <select id="regionSelect">
+        ${GEO.stateSelectHtml(STATES, STATE, 'stateSelect')}
+        <select id="regionSelect"${REGION_ORDER.length ? '' : ' hidden'}>
           <option value="all">All Regions</option>
-          ${REGION_ORDER.map(r => `<option value="${r}">${r}</option>`).join('')}
+          ${REGION_ORDER.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}
         </select>
         <select id="districtSelect"></select>
       </div>
@@ -561,6 +583,7 @@
       <div id="tablesArea"></div>
     `;
     document.querySelectorAll('.roleChip').forEach(chip => { chip.onclick = () => selectRole(chip.dataset.role); });
+    GEO.bindStateSelect('stateSelect');
 
     populateDistrictSelect();
     document.getElementById('regionSelect').onchange = (e) => {

@@ -368,6 +368,69 @@ window.VIPL_PL = (function () {
   return Object.freeze({ NON_PL_CATEGORIES, isExpenseCategory, expenseNet, revenueNet, expenseRows, totalExpenses, nonPlRows });
 })();
 
+// ── FBC NETWORK STATES (single source of truth) ────
+// The FBC Network database holds more than one state (AP, then TG). Pages that show one state at
+// a time take it from ?state=CODE (default AP) through these helpers, so they agree on the code,
+// the default and how a state's districts are found. Every function takes the page's own FBC
+// Network client (fbcSb).
+//   resolveState(fbcSb[, code]) -> { states, state, code }   state is null if no state has the code
+//   districtsOf(fbcSb, stateId[, columns]) -> that state's districts, sorted by name
+//   regionsOf(districts) -> distinct non-empty district regions, sorted by name
+//   stateSelectHtml(states, state, id) / bindStateSelect(id) -> a picker that reloads with ?state=
+//   notFoundHtml(code, states) -> message with a link to each known state
+window.VIPL_FBC_GEO = (function () {
+  const DEFAULT_STATE_CODE = 'AP';
+  const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+  function codeFromUrl() {
+    const raw = new URLSearchParams(location.search).get('state');
+    return raw && raw.trim() ? raw.trim().toUpperCase() : DEFAULT_STATE_CODE;
+  }
+
+  function urlForState(code) {
+    const u = new URL(location.href);
+    u.searchParams.set('state', code);
+    return u.toString();
+  }
+
+  async function resolveState(fbcSb, code) {
+    const { data, error } = await fbcSb.from('states').select('id, code, name').order('name');
+    if (error) throw error;
+    const states = data || [];
+    const want = String(code || codeFromUrl()).toUpperCase();
+    return { states, state: states.find(s => String(s.code || '').toUpperCase() === want) || null, code: want };
+  }
+
+  // A state's districts, by districts.state_id. A state with no districts seeded yet gives [].
+  async function districtsOf(fbcSb, stateId, columns) {
+    const { data, error } = await fbcSb.from('districts').select(columns || 'id, name, region').eq('state_id', stateId).order('name');
+    if (error) throw error;
+    return data || [];
+  }
+
+  function regionsOf(districts) {
+    return [...new Set((districts || []).map(d => d && d.region ? String(d.region).trim() : '').filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, 'en'));
+  }
+
+  function stateSelectHtml(states, state, id) {
+    return `<select id="${esc(id)}" aria-label="State">${(states || []).map(s =>
+      `<option value="${esc(s.code)}"${state && s.id === state.id ? ' selected' : ''}>${esc(s.name)} (${esc(s.code)})</option>`).join('')}</select>`;
+  }
+
+  function bindStateSelect(id) {
+    const sel = document.getElementById(id);
+    if (sel) sel.onchange = () => { location.assign(urlForState(sel.value)); };
+  }
+
+  function notFoundHtml(code, states) {
+    const links = (states || []).map(s => `<a href="${esc(urlForState(s.code))}">${esc(s.name)} (${esc(s.code)})</a>`).join(' · ');
+    return `<div class="accessBox"><h2>Unknown state</h2><p>No FBC Network state has the code “${esc(code)}”.${links ? ` Choose one: ${links}` : ''}</p></div>`;
+  }
+
+  return Object.freeze({ esc, DEFAULT_STATE_CODE, codeFromUrl, urlForState, resolveState, districtsOf, regionsOf, stateSelectHtml, bindStateSelect, notFoundHtml });
+})();
+
 function renderSidebar() {
   const role = window.VIPL.profile ? window.VIPL.profile.role : 'viewer';
   const email = window.VIPL.user ? window.VIPL.user.email : '';

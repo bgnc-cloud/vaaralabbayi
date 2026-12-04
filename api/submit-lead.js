@@ -52,7 +52,7 @@ export default async function handler(req, res) {
 
   const body = req.body || {};
   const {
-    fullName, mobileNumber, district_id, mandal_id,
+    fullName, mobileNumber, state_id, district_id, mandal_id,
     enquiryType, message, source, campaignName, consent,
     hp_extra, formLoadedAt, formSubmittedAt,
   } = body;
@@ -106,9 +106,15 @@ export default async function handler(req, res) {
   }
 
   // Area ids from the State / District / Mandal-or-City pickers (get-lead-geo). Format only here;
-  // the Edge Function checks that they exist and that the mandal is in the district.
+  // the Edge Function checks that they exist, that the district is in the state and that the
+  // mandal is in the district. State comes first: the visitor chooses it before the district.
+  const stateId = state_id ? String(state_id).trim() : '';
   const districtId = district_id ? String(district_id).trim() : '';
   const mandalId = mandal_id ? String(mandal_id).trim() : '';
+  if (!stateId || !UUID_RE.test(stateId)) {
+    logDrop(stateId ? 'state_id not a UUID' : 'state_id missing');
+    return res.status(400).json({ error: 'Please choose your state.' });
+  }
   if (!districtId || !UUID_RE.test(districtId)) {
     logDrop(districtId ? 'district_id not a UUID' : 'district_id missing');
     return res.status(400).json({ error: 'Please choose your district.' });
@@ -144,6 +150,7 @@ export default async function handler(req, res) {
         email: null,
         source: source || 'website',
         campaign_name: campaignName || null,
+        state_id: stateId,
         district_id: districtId,
         mandal_id: mandalId || null,
         extra_fields: {

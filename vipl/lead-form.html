@@ -95,6 +95,12 @@
   </div>
 
   <div id="formArea">
+    <!-- State: required and chosen first. The District list below is the chosen state's districts.
+         This page has no language switch, so the label and messages carry both languages. -->
+    <label for="stateSelect">State * <span lang="te">/ రాష్ట్రం *</span></label>
+    <select id="stateSelect" required disabled aria-describedby="stateStatus"><option value="">Loading…</option></select>
+    <div id="stateStatus" hidden></div>
+
     <label>What are you interested in? *</label>
     <div class="typeGrid" id="typeGrid">
       <div class="typeOpt" data-type="fo_dso_recruitment" onclick="selectType('fo_dso_recruitment')">
@@ -119,9 +125,6 @@
 
     <label>Email</label>
     <input type="email" id="email" placeholder="you@example.com" maxlength="254">
-
-    <label for="stateSelect">State</label>
-    <select id="stateSelect" disabled><option value="">Loading…</option></select>
 
     <label for="districtSelect">District *</label>
     <select id="districtSelect" disabled aria-describedby="geoStatus"><option value="">Loading…</option></select>
@@ -188,6 +191,12 @@
   const GEO_TEXT = {
     loading: 'Loading…',
     unavailable: 'Not available',
+    chooseState: 'Choose your state / మీ రాష్ట్రాన్ని ఎంచుకోండి',
+    districtFirst: 'Choose a state first / ముందుగా రాష్ట్రాన్ని ఎంచుకోండి',
+    loadingStates: 'Loading states… / రాష్ట్రాలు లోడ్ అవుతున్నాయి…',
+    statesFailed: 'We could not load the list of states, so the form cannot be sent yet. / రాష్ట్రాల జాబితా లోడ్ కాలేదు, కాబట్టి ఫారమ్ ఇంకా పంపలేము.',
+    waitStates: 'The list of states is still loading. Please wait a moment. / రాష్ట్రాల జాబితా ఇంకా లోడ్ అవుతోంది. దయచేసి కొద్దిసేపు ఆగండి.',
+    needState: 'Please choose your state. / దయచేసి మీ రాష్ట్రాన్ని ఎంచుకోండి.',
     chooseDistrict: 'Choose your district',
     mandalFirst: 'Choose a district first',
     chooseMandal: 'Choose your mandal or city',
@@ -207,6 +216,7 @@
     stateSel: document.getElementById('stateSelect'),
     districtSel: document.getElementById('districtSelect'),
     mandalSel: document.getElementById('mandalSelect'),
+    stateStatusEl: document.getElementById('stateStatus'),
     statusEl: document.getElementById('geoStatus'),
     mandalStatusEl: document.getElementById('mandalStatus'),
     requiredMarks: document.querySelectorAll('.reqMark'),
@@ -232,6 +242,9 @@
     const email = document.getElementById('email').value.trim();
     const message = document.getElementById('message').value.trim();
 
+    // State is the first field, so a missing state is reported before anything else.
+    const stateProblem = geo.check();
+    if (stateProblem && LeadGeo.fieldFor(stateProblem) === 'state') { msg.textContent = GEO_TEXT[stateProblem]; geo.focusFor(stateProblem); return; }
     if (!SELECTED_TYPE) { msg.textContent = 'Please select what you\'re interested in.'; return; }
     if (!fullName) { msg.textContent = 'Please enter your full name.'; return; }
     if (!phone && !email) { msg.textContent = 'Please provide a phone number or email.'; return; }
@@ -242,7 +255,7 @@
     }
     const geoProblem = geo.check();
     if (geoProblem) { msg.textContent = GEO_TEXT[geoProblem]; geo.focusFor(geoProblem); return; }
-    const { district_id, mandal_id } = geo.values();
+    const { state_id, district_id, mandal_id } = geo.values();
 
     const extra_fields = { message: message || null };
     if (SELECTED_TYPE === 'fo_dso_recruitment') extra_fields.village_interest = document.getElementById('fo_village').value.trim() || null;
@@ -260,7 +273,7 @@
         body: JSON.stringify({
           lead_type: SELECTED_TYPE, full_name: fullName, phone: phone || null, email: email || null,
           source, campaign_name: campaignName,
-          district_id, mandal_id,
+          state_id, district_id, mandal_id,
           extra_fields,
           company_website: document.getElementById('companyWebsite').value.trim(),
         }),

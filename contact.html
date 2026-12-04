@@ -73,6 +73,15 @@
       <h3 style="font-family:'Plus Jakarta Sans',sans-serif;font-size:22px;font-weight:700;margin-bottom:22px" class="eng">Send us a message</h3>
       <h3 style="font-family:'Plus Jakarta Sans',sans-serif;font-size:22px;font-weight:700;margin-bottom:22px;display:none" class="tel">మాకు సందేశం పంపండి</h3>
 
+      <!-- State (required, chosen first): lead-geo.js fills it from get-lead-geo, and the District
+           list further down is the chosen state's districts. -->
+      <div class="form-group">
+        <label class="form-label eng" for="fState">State *</label>
+        <label class="form-label tel" for="fState" style="display:none">రాష్ట్రం *</label>
+        <select class="form-select" id="fState" required disabled aria-describedby="stateStatus"><option value="">Loading…</option></select>
+        <div id="stateStatus" hidden></div>
+      </div>
+
       <div class="form-group">
         <label class="form-label eng" for="fName">Full Name *</label>
         <label class="form-label tel" for="fName" style="display:none">పూర్తి పేరు *</label>
@@ -85,13 +94,7 @@
         <input class="form-input" type="tel" id="fMobile" placeholder="+91 XXXXX XXXXX" maxlength="20" required>
       </div>
 
-      <!-- Area: State -> District -> Mandal / City, loaded from get-lead-geo by lead-geo.js. -->
-      <div class="form-group">
-        <label class="form-label eng" for="fState">State</label>
-        <label class="form-label tel" for="fState" style="display:none">రాష్ట్రం</label>
-        <select class="form-select" id="fState" disabled><option value="">Loading…</option></select>
-      </div>
-
+      <!-- Area: District -> Mandal / City (after State, the first field), loaded by lead-geo.js. -->
       <div class="form-group">
         <label class="form-label eng" for="fDistrict">District *</label>
         <label class="form-label tel" for="fDistrict" style="display:none">జిల్లా *</label>
@@ -291,6 +294,12 @@
 const GEO_TEXT = {
   loading: { en: 'Loading…', te: 'లోడ్ అవుతోంది…' },
   unavailable: { en: 'Not available', te: 'అందుబాటులో లేదు' },
+  chooseState: { en: 'Choose your state', te: 'మీ రాష్ట్రాన్ని ఎంచుకోండి' },
+  districtFirst: { en: 'Choose a state first', te: 'ముందుగా రాష్ట్రాన్ని ఎంచుకోండి' },
+  loadingStates: { en: 'Loading states…', te: 'రాష్ట్రాలు లోడ్ అవుతున్నాయి…' },
+  statesFailed: { en: 'We could not load the list of states, so the form cannot be sent yet.', te: 'రాష్ట్రాల జాబితా లోడ్ కాలేదు, కాబట్టి ఫారమ్ ఇంకా పంపలేము.' },
+  waitStates: { en: 'The list of states is still loading. Please wait a moment.', te: 'రాష్ట్రాల జాబితా ఇంకా లోడ్ అవుతోంది. దయచేసి కొద్దిసేపు ఆగండి.' },
+  needState: { en: 'Please choose your state.', te: 'దయచేసి మీ రాష్ట్రాన్ని ఎంచుకోండి.' },
   chooseDistrict: { en: 'Choose your district', te: 'మీ జిల్లాను ఎంచుకోండి' },
   mandalFirst: { en: 'Choose a district first', te: 'ముందుగా జిల్లాను ఎంచుకోండి' },
   chooseMandal: { en: 'Choose your mandal or city', te: 'మీ మండలం లేదా నగరాన్ని ఎంచుకోండి' },
@@ -310,6 +319,7 @@ const geo = LeadGeo.attach({
   stateSel: document.getElementById('fState'),
   districtSel: document.getElementById('fDistrict'),
   mandalSel: document.getElementById('fMandal'),
+  stateStatusEl: document.getElementById('stateStatus'),
   statusEl: document.getElementById('geoStatus'),
   mandalStatusEl: document.getElementById('mandalStatus'),
   requiredMarks: document.querySelectorAll('.req-mark'),
@@ -366,13 +376,22 @@ async function handleSubmit(e) {
   errBox.style.display = 'none';
   msgBox.style.display = 'none';
 
+  // State is the first field, so a missing state is reported before anything else.
+  const stateProblem = geo.check();
+  if (stateProblem && LeadGeo.fieldFor(stateProblem) === 'state') {
+    errBox.textContent = LeadGeo.textOf(GEO_TEXT[stateProblem]);
+    errBox.style.display = 'block';
+    geo.focusFor(stateProblem);
+    return;
+  }
+
   if (!fullName || !mobileNumber || !enquiryType) {
     errBox.textContent = 'Please fill in your name, mobile number, and enquiry type.';
     errBox.style.display = 'block';
     return;
   }
 
-  // Area: district always; mandal / city for the area-routed enquiry types. Also blocks sending
+  // Area: state and district always; mandal / city for the area-routed enquiry types. Also blocks sending
   // while the lists are loading or after they failed to load.
   const geoProblem = geo.check();
   if (geoProblem) {
@@ -381,7 +400,7 @@ async function handleSubmit(e) {
     geo.focusFor(geoProblem);
     return;
   }
-  const { district_id, mandal_id } = geo.values();
+  const { state_id, district_id, mandal_id } = geo.values();
 
   if (!document.getElementById('fConsent').checked) {
     errBox.textContent = document.body.classList.contains('te')
@@ -399,7 +418,7 @@ async function handleSubmit(e) {
     const res = await fetch('/api/submit-lead', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fullName, mobileNumber, district_id, mandal_id, enquiryType, message, hp_extra, formLoadedAt, formSubmittedAt: Date.now(), consent: true, source: _source, campaignName: _campaignName })
+      body: JSON.stringify({ fullName, mobileNumber, state_id, district_id, mandal_id, enquiryType, message, hp_extra, formLoadedAt, formSubmittedAt: Date.now(), consent: true, source: _source, campaignName: _campaignName })
     });
     // 400: the details were rejected (the message says what to fix). 429: hourly enquiry budget is
     // full. Either way, show the server's text.

@@ -1,16 +1,24 @@
 // lead-geo.js — State / District / Mandal-or-City pickers for the public lead forms
-// (contact.html and vipl/lead-form.html). Lists come from the get-lead-geo Edge Function on the
-// FBC Network project, a public read-only function that needs no auth header.
+// (contact.html, enquiry.html and vipl/lead-form.html). Lists come from the get-lead-geo Edge
+// Function on the FBC Network project, a public read-only function that needs no auth header.
 //
-//   POST {}              -> { state: { id, name }, districts: [{ id, name }] }
+//   POST {}              -> { states: [{ id, code, name }] }                  (multi-state reply)
+//                        or { state: { id, name }, districts: [{ id, name }] } (current one-state reply)
+//   POST { state_id }    -> { districts: [{ id, name }] }
 //   POST { district_id } -> { mandals: [{ id, name, division }] }   (sorted by name)
 //
-// The districts list and each district's mandals are cached in memory for the page session.
-// A failed load is not cached, so "Try again" asks the server again.
+// The visitor must choose a state first; the district list is then that state's districts.
+// Both replies to POST {} are understood, so the forms work before and after get-lead-geo learns
+// about more than one state: with the current reply the one state is the only choice and its
+// districts come in the same reply.
+//
+// The states list, each state's districts and each district's mandals are cached in memory for
+// the page session. A failed load is not cached, so "Try again" asks the server again.
 (function () {
   const ENDPOINT = 'https://uwoptohruurhbhatwkiz.supabase.co/functions/v1/get-lead-geo';
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const isItem = x => x && typeof x.id === 'string' && UUID_RE.test(x.id) && typeof x.name === 'string' && x.name.trim();
+  const byName = (a, b) => a.name.localeCompare(b.name, 'en');
 
   async function call(body) {
     const res = await fetch(ENDPOINT, {
@@ -22,16 +30,45 @@
     return res.json();
   }
 
-  let districtsPromise = null;
-  function getDistricts() {
-    if (!districtsPromise) {
-      districtsPromise = call({}).then(d => {
-        if (!d || !isItem(d.state) || !Array.isArray(d.districts) || !d.districts.length) throw new Error('get-lead-geo: bad districts reply');
-        return { state: d.state, districts: d.districts.filter(isItem) };
+  const districtsCache = new Map(); // state id -> Promise<[{ id, name }]>
+
+  let statesPromise = null;
+  function getStates() {
+    if (!statesPromise) {
+      statesPromise = call({}).then(d => {
+        if (d && Array.isArray(d.states)) {
+          const states = d.states.filter(isItem).sort(byName);
+          if (!states.length) throw new Error('get-lead-geo: no states');
+          return states;
+        }
+        // Current one-state reply: that state is the only choice, and its districts are already here.
+        if (d && isItem(d.state) && Array.isArray(d.districts)) {
+          const districts = d.districts.filter(isItem);
+          if (!districts.length) throw new Error('get-lead-geo: no districts');
+          districtsCache.set(d.state.id, Promise.resolve(districts));
+          return [d.state];
+        }
+        throw new Error('get-lead-geo: bad states reply');
       });
-      districtsPromise.catch(() => { districtsPromise = null; });
+      statesPromise.catch(() => { statesPromise = null; });
     }
-    return districtsPromise;
+    return statesPromise;
+  }
+
+  function getDistricts(stateId) {
+    if (!districtsCache.has(stateId)) {
+      const p = call({ state_id: stateId }).then(d => {
+        if (!d || !Array.isArray(d.districts)) throw new Error('get-lead-geo: bad districts reply');
+        // A server that ignores state_id answers with its one state: never show another state's districts.
+        if (d.state && (!isItem(d.state) || d.state.id !== stateId)) throw new Error('get-lead-geo: districts for another state');
+        const districts = d.districts.filter(isItem);
+        if (!districts.length) throw new Error('get-lead-geo: no districts');
+        return districts;
+      });
+      p.catch(() => districtsCache.delete(stateId));
+      districtsCache.set(stateId, p);
+    }
+    return districtsCache.get(stateId);
   }
 
   const mandalsCache = new Map(); // district id -> Promise<[{ id, name, division }]>
@@ -66,15 +103,37 @@
     sel.replaceChildren(o);
   }
 
-  // opts: { stateSel, districtSel, mandalSel, statusEl, mandalStatusEl, requiredMarks (elements
-  //         showing the Mandal / City "*"), t (messages, see the pages), classes: { status, error, retry } }
+  // State-step messages, used when a page does not give its own (each page gives them in its languages).
+  const STATE_TEXT = {
+    chooseState: { en: 'Choose your state', te: 'మీ రాష్ట్రాన్ని ఎంచుకోండి' },
+    districtFirst: { en: 'Choose a state first', te: 'ముందుగా రాష్ట్రాన్ని ఎంచుకోండి' },
+    loadingStates: { en: 'Loading states…', te: 'రాష్ట్రాలు లోడ్ అవుతున్నాయి…' },
+    statesFailed: { en: 'We could not load the list of states, so the form cannot be sent yet.', te: 'రాష్ట్రాల జాబితా లోడ్ కాలేదు, కాబట్టి ఫారమ్ ఇంకా పంపలేము.' },
+    waitStates: { en: 'The list of states is still loading. Please wait a moment.', te: 'రాష్ట్రాల జాబితా ఇంకా లోడ్ అవుతోంది. దయచేసి కొద్దిసేపు ఆగండి.' },
+    needState: { en: 'Please choose your state.', te: 'దయచేసి మీ రాష్ట్రాన్ని ఎంచుకోండి.' },
+  };
+
+  // Which field a check() key is about: 'state', 'district' or 'mandal'.
+  function fieldFor(key) {
+    if (key === 'needState' || key === 'waitStates' || key === 'statesFailed') return 'state';
+    if (key === 'needDistrict' || key === 'waitDistricts' || key === 'districtsFailed') return 'district';
+    return 'mandal';
+  }
+
+  // opts: { stateSel, districtSel, mandalSel, stateStatusEl (optional, defaults to statusEl),
+  //         statusEl, mandalStatusEl, requiredMarks (elements showing the Mandal / City "*"),
+  //         t (messages, see the pages), classes: { status, error, retry } }
   function attach(opts) {
-    const { stateSel, districtSel, mandalSel, statusEl, mandalStatusEl, t } = opts;
+    const { stateSel, districtSel, mandalSel, statusEl, mandalStatusEl } = opts;
+    const stateStatusEl = opts.stateStatusEl || statusEl;
+    const t = Object.assign({}, STATE_TEXT, opts.t);
     const cls = Object.assign({ status: 'geo-status', error: 'geo-error', retry: 'geo-retry' }, opts.classes || {});
     const marks = Array.from(opts.requiredMarks || []);
-    let districtsState = 'loading'; // loading | ready | failed
+    let statesState = 'loading';    // loading | ready | failed
+    let districtsState = 'idle';    // idle (no state) | loading | ready | failed
     let mandalsState = 'idle';      // idle (no district) | loading | ready | failed
     let mandalRequired = false;
+    let districtToken = 0;          // ignores replies for a state that is no longer selected
     let token = 0;                  // ignores replies for a district that is no longer selected
 
     function show(el, kind, msg, retry) {
@@ -102,28 +161,62 @@
       show(mandalStatusEl, null, null);
     }
 
-    function loadDistricts() {
-      districtsState = 'loading';
-      stateSel.disabled = true; districtSel.disabled = true;
-      placeholder(stateSel, t.loading); placeholder(districtSel, t.loading);
+    function resetDistrict() {
+      districtToken++;
+      districtsState = 'idle';
+      placeholder(districtSel, t.districtFirst);
+      districtSel.disabled = true;
+      show(statusEl, null, null);
       resetMandal();
+    }
+
+    function loadStates() {
+      statesState = 'loading';
+      stateSel.disabled = true;
+      placeholder(stateSel, t.loading);
+      resetDistrict();
+      show(stateStatusEl, 'status', t.loadingStates);
+      getStates().then(states => {
+        // No state is chosen for the visitor, even when there is only one: State is a required choice.
+        placeholder(stateSel, t.chooseState);
+        for (const s of states) {
+          const o = document.createElement('option');
+          o.value = s.id; o.textContent = s.name;
+          stateSel.appendChild(o);
+        }
+        stateSel.disabled = false;
+        statesState = 'ready';
+        show(stateStatusEl, null, null);
+      }).catch(() => {
+        statesState = 'failed';
+        placeholder(stateSel, t.unavailable);
+        show(stateStatusEl, 'error', t.statesFailed, () => { loadStates(); stateSel.focus(); });
+      });
+    }
+
+    function loadDistricts() {
+      const id = stateSel.value;
+      resetDistrict();
+      if (!id) return;
+      const mine = districtToken;
+      districtsState = 'loading';
+      placeholder(districtSel, t.loading);
       show(statusEl, 'status', t.loadingDistricts);
-      getDistricts().then(({ state, districts }) => {
-        const so = document.createElement('option');
-        so.value = state.id; so.textContent = state.name; so.selected = true;
-        stateSel.replaceChildren(so);
+      getDistricts(id).then(districts => {
+        if (mine !== districtToken) return;
         placeholder(districtSel, t.chooseDistrict);
         for (const d of districts) {
           const o = document.createElement('option');
           o.value = d.id; o.textContent = d.name;
           districtSel.appendChild(o);
         }
-        stateSel.disabled = false; districtSel.disabled = false;
+        districtSel.disabled = false;
         districtsState = 'ready';
         show(statusEl, null, null);
       }).catch(() => {
+        if (mine !== districtToken) return;
         districtsState = 'failed';
-        placeholder(stateSel, t.unavailable); placeholder(districtSel, t.unavailable);
+        placeholder(districtSel, t.unavailable);
         show(statusEl, 'error', t.districtsFailed, () => { loadDistricts(); districtSel.focus(); });
       });
     }
@@ -175,16 +268,22 @@
       marks.forEach(m => { m.hidden = !mandalRequired; });
     }
 
+    stateSel.required = true;
+    stateSel.setAttribute('aria-required', 'true');
+    stateSel.addEventListener('change', loadDistricts);
     districtSel.required = true;
     districtSel.setAttribute('aria-required', 'true');
     districtSel.addEventListener('change', loadMandals);
     setMandalRequired(false);
-    loadDistricts();
+    loadStates();
 
     return {
       setMandalRequired,
       // null when the area part of the form may be sent, otherwise the key of the message in t.
       check() {
+        if (statesState === 'loading') return 'waitStates';
+        if (statesState === 'failed') return 'statesFailed';
+        if (!stateSel.value) return 'needState';
         if (districtsState === 'loading') return 'waitDistricts';
         if (districtsState === 'failed') return 'districtsFailed';
         if (!districtSel.value) return 'needDistrict';
@@ -194,11 +293,13 @@
         if (mandalsState === 'failed') return 'mandalsFailed';
         return 'needMandal';
       },
-      focusFor(key) { (key === 'needDistrict' || key === 'districtsFailed' || key === 'waitDistricts' ? districtSel : mandalSel).focus(); },
-      values() { return { district_id: districtSel.value || null, mandal_id: mandalSel.value || null }; },
-      clear() { if (districtsState === 'ready') { districtSel.value = ''; resetMandal(); } },
+      text(key) { return t[key]; },
+      focusFor(key) { ({ state: stateSel, district: districtSel, mandal: mandalSel })[fieldFor(key)].focus(); },
+      values() { return { state_id: stateSel.value || null, district_id: districtSel.value || null, mandal_id: mandalSel.value || null }; },
+      clear() { if (statesState === 'ready') { stateSel.value = ''; resetDistrict(); } },
     };
   }
 
-  window.LeadGeo = { attach, textOf };
+  // getStates / getDistricts are also used on their own (vipl/leads-crm.html filters).
+  window.LeadGeo = { attach, textOf, fieldFor, getStates, getDistricts };
 })();

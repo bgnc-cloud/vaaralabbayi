@@ -281,13 +281,13 @@
 <div class="fl-panel" id="flPanel" role="dialog" aria-modal="true" aria-labelledby="flPanelTitle"></div>
 
 <script src="shell.js"></script>
+<script src="../lead-geo.js"></script>
 <script>
   const LEADS_VIEW_ROLES = ['super_admin', 'admin', 'hr_manager'];
 
   const FBC_URL = 'https://uwoptohruurhbhatwkiz.supabase.co';
   const MANAGE_LEADS_ENDPOINT = FBC_URL + '/functions/v1/manage-leads';
-  // Public, read-only district list (the same one the lead forms use, see ../lead-geo.js).
-  const LEAD_GEO_ENDPOINT = FBC_URL + '/functions/v1/get-lead-geo';
+  // State and district lists: the public get-lead-geo lists the lead forms use (window.LeadGeo, ../lead-geo.js).
 
   const LEAD_TYPE_META = {
     fo_dso_recruitment:      { label: 'FO / DSO',            color: 'var(--sprout)',  tint: 'var(--sprout-tint)' },
@@ -330,7 +330,8 @@
     closedStatus: 'lost',   // which closed list
     type: '',               // '' = all lead types
     source: '',
-    district: '',           // district id
+    stateId: '',            // state id ('' = all states)
+    district: '',           // district id (within the chosen state, if any)
     division: '',           // revenue division id (only with a district)
     search: '',             // the applied (valid) search text
     attention: '',          // '' | unassigned | waiting_staff | overdue | follow_up_due
@@ -342,8 +343,9 @@
   let COUNTS = null;        // { status: total | null } for the current type + filters
   let CRM_POSITIONS = [];
   let POSITIONS_STATE = 'loading'; // loading | ready | failed
-  let DISTRICTS = [];       // [{ id, name }]
+  let DISTRICTS = [];       // [{ id, name, stateId }] for every state (stateId is null for districts seen on leads)
   let DISTRICTS_FROM_GEO = false;
+  let GEO_STATES = [];      // [{ id, name, code? }] from get-lead-geo
   const SEEN_DISTRICTS = new Map();
   let OPEN_LEAD = null;     // the lead shown in the drawer (a copy, kept if it leaves the current page)
   let LAST_OPENER = null;
@@ -444,6 +446,7 @@
     const f = {};
     if (STATE.type) f.lead_type = STATE.type;
     if (STATE.source) f.source = STATE.source;
+    if (STATE.stateId) f.state_id = STATE.stateId;
     if (STATE.district) f.district_id = STATE.district;
     if (STATE.district && STATE.division) f.revenue_division_id = STATE.division;
     if (STATE.search) f.search = STATE.search;
@@ -486,6 +489,14 @@
     HAS_MORE = typeof d.has_more === 'boolean' ? d.has_more : STATE.offset + leads.length < TOTAL;
     setListMsg('');
     noteDistricts(leads);
+    // With a state chosen, every lead should be in one of its districts. If not, the leads service
+    // is not filtering by state yet: say so rather than show other states' leads as if they matched.
+    if (STATE.stateId && !STATE.district && DISTRICTS_FROM_GEO) {
+      const inState = new Set(DISTRICTS.filter(x => x.stateId === STATE.stateId).map(x => x.id));
+      if (leads.some(l => l.district_id && !inState.has(l.district_id))) {
+        setListMsg('This list includes leads from other states: the leads service does not filter by state yet. Choose a district to narrow it down.', true);
+      }
+    }
     renderView();
   }
 
@@ -543,29 +554,43 @@
     if (hint) hint.textContent = hintText;
   }
 
+  // States and each state's districts, from get-lead-geo through ../lead-geo.js (same lists as the forms).
   async function loadDistricts() {
     try {
-      const res = await fetch(LEAD_GEO_ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      const d = res.ok ? await res.json() : null;
-      const list = d && Array.isArray(d.districts) ? d.districts.filter(x => x && typeof x.id === 'string' && typeof x.name === 'string' && x.name.trim()) : [];
-      if (list.length) { DISTRICTS = list.slice().sort((a, b) => a.name.localeCompare(b.name, 'en')); DISTRICTS_FROM_GEO = true; }
+      GEO_STATES = await LeadGeo.getStates();
+      const lists = await Promise.all(GEO_STATES.map(s => LeadGeo.getDistricts(s.id).catch(() => [])));
+      const all = [];
+      GEO_STATES.forEach((s, i) => lists[i].forEach(d => all.push({ id: d.id, name: d.name, stateId: s.id })));
+      if (all.length) { DISTRICTS = all.sort((a, b) => a.name.localeCompare(b.name, 'en')); DISTRICTS_FROM_GEO = true; }
     } catch (e) { /* fall back to districts seen on loaded leads */ }
+    fillStateSelect();
     fillDistrictSelect();
   }
+  function fillStateSelect() {
+    const sel = document.getElementById('filterState');
+    if (!sel) return;
+    sel.innerHTML = '<option value="">All States</option>' + GEO_STATES.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+    sel.value = STATE.stateId;
+  }
+  const stateTag = id => { const s = GEO_STATES.find(x => x.id === id); return s ? (s.code || s.name) : ''; };
   function noteDistricts(leads) {
     if (DISTRICTS_FROM_GEO) return;
     let added = false;
     leads.forEach(l => { if (l.district_id && l.district_name && !SEEN_DISTRICTS.has(l.district_id)) { SEEN_DISTRICTS.set(l.district_id, l.district_name); added = true; } });
     if (added) {
-      DISTRICTS = [...SEEN_DISTRICTS].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, 'en'));
+      DISTRICTS = [...SEEN_DISTRICTS].map(([id, name]) => ({ id, name, stateId: null })).sort((a, b) => a.name.localeCompare(b.name, 'en'));
       fillDistrictSelect();
     }
   }
   function fillDistrictSelect() {
     const sel = document.getElementById('filterDistrict');
     if (!sel) return;
-    sel.innerHTML = '<option value="">All Districts</option>' + DISTRICTS.map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('');
-    sel.value = STATE.district;
+    // A chosen state lists only its districts; "All States" lists every district, tagged with its
+    // state when there is more than one.
+    const list = STATE.stateId ? DISTRICTS.filter(d => d.stateId === STATE.stateId) : DISTRICTS;
+    const tag = d => (!STATE.stateId && GEO_STATES.length > 1 && d.stateId) ? ` (${stateTag(d.stateId)})` : '';
+    sel.innerHTML = '<option value="">All Districts</option>' + list.map(d => `<option value="${esc(d.id)}">${esc(d.name + tag(d))}</option>`).join('');
+    sel.value = list.some(d => d.id === STATE.district) ? STATE.district : '';
   }
 
   // ── Rendering ──
@@ -600,6 +625,8 @@
             <option value="">All Sources</option>
             ${Object.entries(SOURCE_LABELS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}
           </select>
+          <label class="fl-sr" for="filterState">State</label>
+          <select id="filterState"><option value="">All States</option></select>
           <label class="fl-sr" for="filterDistrict">District</label>
           <select id="filterDistrict"><option value="">All Districts</option></select>
           <label class="fl-sr" for="filterDivision">Revenue division</label>
@@ -636,6 +663,14 @@
       onFiltersChanged();
     }));
     document.getElementById('filterSource').addEventListener('change', e => { STATE.source = e.target.value; onFiltersChanged(); });
+    document.getElementById('filterState').addEventListener('change', e => {
+      STATE.stateId = e.target.value;
+      STATE.district = '';   // a new state starts with all of its districts
+      STATE.division = '';
+      fillDistrictSelect();
+      fillDivisionSelect();
+      onFiltersChanged();
+    });
     document.getElementById('filterDistrict').addEventListener('change', e => {
       STATE.district = e.target.value;
       STATE.division = '';   // a new district starts with all of its divisions

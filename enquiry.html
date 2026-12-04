@@ -66,7 +66,16 @@
     <form id="enqForm" novalidate>
       <h1 class="enq-title"><span class="eng">Send us your enquiry</span><span class="tel">మీ విచారణను పంపండి</span></h1>
 
-      <!-- 1. Interest. Option values are the contact page's enquiry values; api/submit-lead.js maps
+      <!-- 1. State (always required, chosen first). lead-geo.js fills it; the district list below is
+           that state's districts. -->
+      <div class="form-group">
+        <label class="form-label" for="fState"><span class="eng">State *</span><span class="tel">రాష్ట్రం *</span></label>
+        <select class="form-select" id="fState" required disabled aria-describedby="stateStatus errState"><option value="">Loading…</option></select>
+        <div id="stateStatus" hidden></div>
+        <div class="field-err" id="errState" hidden></div>
+      </div>
+
+      <!-- 2. Interest. Option values are the contact page's enquiry values; api/submit-lead.js maps
            them to lead_type. Labels switch language from data-en / data-te (an <option> cannot hold
            the site's .eng / .tel spans). -->
       <div class="form-group">
@@ -82,7 +91,7 @@
         <div class="field-err" id="errEnquiry" hidden></div>
       </div>
 
-      <!-- 2. Name -->
+      <!-- 3. Name -->
       <div class="form-group">
         <label class="form-label" for="fName"><span class="eng">Full name *</span><span class="tel">పూర్తి పేరు *</span></label>
         <input class="form-input" type="text" id="fName" maxlength="120" autocomplete="name" required aria-describedby="errName"
@@ -90,7 +99,7 @@
         <div class="field-err" id="errName" hidden></div>
       </div>
 
-      <!-- 3. Mobile -->
+      <!-- 4. Mobile -->
       <div class="form-group">
         <label class="form-label" for="fMobile"><span class="eng">Mobile number *</span><span class="tel">మొబైల్ నంబర్ *</span></label>
         <input class="form-input" type="tel" id="fMobile" maxlength="20" autocomplete="tel" required aria-describedby="errMobile"
@@ -98,13 +107,7 @@
         <div class="field-err" id="errMobile" hidden></div>
       </div>
 
-      <!-- State picker: required by lead-geo.js (it fills the one state and its districts) but not
-           asked on this page, so it stays hidden. Its value is never sent, as on the contact page. -->
-      <div hidden>
-        <select id="fState" disabled tabindex="-1" aria-hidden="true"><option value="">Loading…</option></select>
-      </div>
-
-      <!-- 4. District (always required) -->
+      <!-- 5. District (always required; lists the chosen state's districts) -->
       <div class="form-group">
         <label class="form-label" for="fDistrict"><span class="eng">District *</span><span class="tel">జిల్లా *</span></label>
         <select class="form-select" id="fDistrict" required disabled aria-describedby="geoStatus errDistrict"><option value="">Loading…</option></select>
@@ -112,7 +115,7 @@
         <div class="field-err" id="errDistrict" hidden></div>
       </div>
 
-      <!-- 5. Mandal (shown and required only for household plans, Digital Store and FBC team) -->
+      <!-- 6. Mandal (shown and required only for household plans, Digital Store and FBC team) -->
       <div class="form-group" id="mandalGroup" hidden>
         <label class="form-label" for="fMandal"><span class="eng">Mandal / City <span class="req-mark" hidden>*</span></span><span class="tel">మండలం / నగరం <span class="req-mark" hidden>*</span></span></label>
         <select class="form-select" id="fMandal" disabled aria-describedby="mandalStatus errMandal"><option value="">Choose a district first</option></select>
@@ -120,7 +123,7 @@
         <div class="field-err" id="errMandal" hidden></div>
       </div>
 
-      <!-- 6. Message (optional) -->
+      <!-- 7. Message (optional) -->
       <div class="form-group">
         <label class="form-label" for="fMessage"><span class="eng">Message (optional)</span><span class="tel">సందేశం (ఐచ్ఛికం)</span></label>
         <textarea class="form-textarea" id="fMessage" rows="3" maxlength="2000"
@@ -136,7 +139,7 @@
         <input type="hidden" id="formLoadedAt" name="formLoadedAt" value="">
       </div>
 
-      <!-- 7. Consent (same wording and link as contact.html) -->
+      <!-- 8. Consent (same wording and link as contact.html) -->
       <div class="form-group">
         <label class="consent" for="fConsent">
           <input type="checkbox" id="fConsent" required aria-describedby="errConsent">
@@ -168,6 +171,12 @@
 const GEO_TEXT = {
   loading: { en: 'Loading…', te: 'లోడ్ అవుతోంది…' },
   unavailable: { en: 'Not available', te: 'అందుబాటులో లేదు' },
+  chooseState: { en: 'Choose your state', te: 'మీ రాష్ట్రాన్ని ఎంచుకోండి' },
+  districtFirst: { en: 'Choose a state first', te: 'ముందుగా రాష్ట్రాన్ని ఎంచుకోండి' },
+  loadingStates: { en: 'Loading states…', te: 'రాష్ట్రాలు లోడ్ అవుతున్నాయి…' },
+  statesFailed: { en: 'We could not load the list of states, so the form cannot be sent yet.', te: 'రాష్ట్రాల జాబితా లోడ్ కాలేదు, కాబట్టి ఫారమ్ ఇంకా పంపలేము.' },
+  waitStates: { en: 'The list of states is still loading. Please wait a moment.', te: 'రాష్ట్రాల జాబితా ఇంకా లోడ్ అవుతోంది. దయచేసి కొద్దిసేపు ఆగండి.' },
+  needState: { en: 'Please choose your state.', te: 'దయచేసి మీ రాష్ట్రాన్ని ఎంచుకోండి.' },
   chooseDistrict: { en: 'Choose your district', te: 'మీ జిల్లాను ఎంచుకోండి' },
   mandalFirst: { en: 'Choose a district first', te: 'ముందుగా జిల్లాను ఎంచుకోండి' },
   chooseMandal: { en: 'Choose your mandal or city', te: 'మీ మండలం లేదా నగరాన్ని ఎంచుకోండి' },
@@ -203,6 +212,7 @@ const geo = LeadGeo.attach({
   stateSel: $('fState'),
   districtSel: $('fDistrict'),
   mandalSel: $('fMandal'),
+  stateStatusEl: $('stateStatus'),
   statusEl: $('geoStatus'),
   mandalStatusEl: $('mandalStatus'),
   requiredMarks: document.querySelectorAll('.req-mark'),
@@ -243,18 +253,19 @@ function setFieldErr(errId, fieldId, msg) {
 // Clear a field's message as soon as the visitor fixes it.
 $('fName').addEventListener('input', () => setFieldErr('errName', 'fName', null));
 $('fMobile').addEventListener('input', () => setFieldErr('errMobile', 'fMobile', null));
+$('fState').addEventListener('change', () => { setFieldErr('errState', 'fState', null); setFieldErr('errDistrict', 'fDistrict', null); setFieldErr('errMandal', 'fMandal', null); });
 $('fDistrict').addEventListener('change', () => { setFieldErr('errDistrict', 'fDistrict', null); setFieldErr('errMandal', 'fMandal', null); });
 $('fMandal').addEventListener('change', () => setFieldErr('errMandal', 'fMandal', null));
 $('fConsent').addEventListener('change', () => setFieldErr('errConsent', 'fConsent', null));
 
 // ── Language switching for text the .eng / .tel spans cannot reach ─────────
 // Dropdown options, placeholders and the area pickers' placeholder rows follow body.te.
-const GEO_PLACEHOLDERS = ['loading', 'unavailable', 'chooseDistrict', 'mandalFirst', 'chooseMandal', 'noMandals'].map(k => GEO_TEXT[k]);
+const GEO_PLACEHOLDERS = ['loading', 'unavailable', 'chooseState', 'districtFirst', 'chooseDistrict', 'mandalFirst', 'chooseMandal', 'noMandals'].map(k => GEO_TEXT[k]);
 function applyFormLang() {
   const te = isTe();
   document.querySelectorAll('#fEnquiry option').forEach(o => { o.textContent = te ? o.dataset.te : o.dataset.en; });
   document.querySelectorAll('[data-ph-en]').forEach(el => { el.placeholder = te ? el.dataset.phTe : el.dataset.phEn; });
-  ['fDistrict', 'fMandal'].forEach(id => {
+  ['fState', 'fDistrict', 'fMandal'].forEach(id => {
     const first = $(id).options[0];
     if (first && first.value === '') {
       const hit = GEO_PLACEHOLDERS.find(m => first.textContent === m.en || first.textContent === m.te);
@@ -267,7 +278,7 @@ function applyFormLang() {
 }
 new MutationObserver(applyFormLang).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 // lead-geo fills the lists later; translate its rows as they arrive.
-['fDistrict', 'fMandal'].forEach(id => new MutationObserver(() => { if (isTe()) applyFormLang(); }).observe($(id), { childList: true }));
+['fState', 'fDistrict', 'fMandal'].forEach(id => new MutationObserver(() => { if (isTe()) applyFormLang(); }).observe($(id), { childList: true }));
 
 // "Form loaded at" time (browser clock), as on contact.html: the server uses it with the spam trap.
 $('formLoadedAt').value = String(Date.now());
@@ -277,6 +288,7 @@ $('formLoadedAt').value = String(Date.now());
 function friendlyServerMsg(status, text) {
   if (status === 429) return (!text || text === MSG.busy.en) ? MSG.busy : text;
   if (!text) return MSG.checkDetails;
+  if (text === GEO_TEXT.needState.en) return { field: 'state', msg: GEO_TEXT.needState };
   if (text === GEO_TEXT.needDistrict.en) return { field: 'district', msg: GEO_TEXT.needDistrict };
   if (text === GEO_TEXT.needMandal.en) return { field: 'mandal', msg: GEO_TEXT.needMandal };
   if (text === MSG.badMobile.en) return { field: 'mobile', msg: MSG.badMobile };
@@ -293,18 +305,20 @@ function validate() {
   const mobileNumber = $('fMobile').value.trim();
   const digits = mobileNumber.replace(/[^\d]/g, '');
 
+  // Area: state first, then district always, then mandal only for the area-routed types. Also
+  // blocks sending while the lists load. A state problem is listed first (State is the first field).
+  const geoProblem = geo.check();
+  const geoField = geoProblem ? LeadGeo.fieldFor(geoProblem) : null;
+  const GEO_FIELDS = { state: ['errState', 'fState'], district: ['errDistrict', 'fDistrict'], mandal: ['errMandal', 'fMandal'] };
+  if (geoField === 'state') problems.push([...GEO_FIELDS.state, GEO_TEXT[geoProblem]]);
+
   if (!enquiryType) problems.push(['errEnquiry', 'fEnquiry', MSG.needEnquiry]);
   if (!fullName) problems.push(['errName', 'fName', MSG.needName]);
   if (!mobileNumber) problems.push(['errMobile', 'fMobile', MSG.needMobile]);
   // Same rule as the server (api/submit-lead.js): 10 to 13 digits; +91, spaces and hyphens allowed.
   else if (digits.length < 10 || digits.length > 13) problems.push(['errMobile', 'fMobile', MSG.badMobile]);
 
-  // District always; mandal only for the area-routed types. Also blocks sending while the lists load.
-  const geoProblem = geo.check();
-  if (geoProblem) {
-    const onDistrict = geoProblem === 'needDistrict' || geoProblem === 'waitDistricts' || geoProblem === 'districtsFailed';
-    problems.push(onDistrict ? ['errDistrict', 'fDistrict', GEO_TEXT[geoProblem]] : ['errMandal', 'fMandal', GEO_TEXT[geoProblem]]);
-  }
+  if (geoField && geoField !== 'state') problems.push([...GEO_FIELDS[geoField], GEO_TEXT[geoProblem]]);
   if (!$('fConsent').checked) problems.push(['errConsent', 'fConsent', MSG.needConsent]);
   return problems;
 }
@@ -322,7 +336,7 @@ $('enqForm').addEventListener('submit', async e => {
   e.preventDefault();
   if (sending) return; // a second click while the first is on its way does nothing
 
-  ['errEnquiry:fEnquiry', 'errName:fName', 'errMobile:fMobile', 'errDistrict:fDistrict', 'errMandal:fMandal', 'errConsent:fConsent']
+  ['errState:fState', 'errEnquiry:fEnquiry', 'errName:fName', 'errMobile:fMobile', 'errDistrict:fDistrict', 'errMandal:fMandal', 'errConsent:fConsent']
     .forEach(p => { const [a, b] = p.split(':'); setFieldErr(a, b, null); });
   renderMsg($('submitErr'), null);
 
@@ -335,10 +349,11 @@ $('enqForm').addEventListener('submit', async e => {
   }
 
   setSending(true);
-  const { district_id } = geo.values();
+  const { state_id, district_id } = geo.values();
   const body = {
     fullName: $('fName').value.trim(),
     mobileNumber: $('fMobile').value.trim(),
+    state_id,
     district_id,
     // A hidden mandal is never sent, even if one was chosen before the interest changed.
     mandal_id: mandalOn() ? geo.values().mandal_id : null,
@@ -363,7 +378,8 @@ $('enqForm').addEventListener('submit', async e => {
       let text = '';
       try { const j = await res.json(); text = typeof j.error === 'string' ? j.error : ''; } catch (_) { /* fall back below */ }
       const out = friendlyServerMsg(res.status, text);
-      if (out && out.field === 'district') setFieldErr('errDistrict', 'fDistrict', out.msg);
+      if (out && out.field === 'state') setFieldErr('errState', 'fState', out.msg);
+      else if (out && out.field === 'district') setFieldErr('errDistrict', 'fDistrict', out.msg);
       else if (out && out.field === 'mandal') setFieldErr('errMandal', 'fMandal', out.msg);
       else if (out && out.field === 'mobile') setFieldErr('errMobile', 'fMobile', out.msg);
       else renderMsg($('submitErr'), out);

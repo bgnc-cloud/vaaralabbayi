@@ -123,16 +123,17 @@
     },
     {
       key: 'fbc-network', name: 'FBC Network', kind: 'live',
-      note: 'Repo, Vercel project, fbc.vaaralabbayi.com domain, and Supabase project are all live. State geography (Andhra Pradesh) seeded: districts → revenue divisions → mandals. Field app and real people/onboarding not built yet.',
+      note: 'Repo, Vercel project, fbc.vaaralabbayi.com domain, and Supabase project are all live. Geography seeded per state (Andhra Pradesh first, Telangana being added): districts → revenue divisions → mandals. Field app and real people/onboarding not built yet.',
       async load() {
-        const [districts, divisions, mandals, lastMandal] = await Promise.all([
+        const [states, districts, divisions, mandals, lastMandal] = await Promise.all([
+          fbcSb.from('states').select('id', { count: 'exact', head: true }),
           fbcSb.from('districts').select('id', { count: 'exact', head: true }),
           fbcSb.from('revenue_divisions').select('id', { count: 'exact', head: true }),
           fbcSb.from('mandals').select('id', { count: 'exact', head: true }),
           fbcSb.from('mandals').select('created_at').order('created_at', { ascending: false }).limit(1),
         ]);
         return {
-          stat1: { value: districts.count || 0, label: 'Districts Seeded', warn: false },
+          stat1: { value: districts.count || 0, label: `Districts Seeded (${states.count || 0} state${states.count === 1 ? '' : 's'})`, warn: false },
           stat2: { value: mandals.count || 0, label: 'Mandals Seeded', warn: false },
           lastActivity: lastMandal.data && lastMandal.data[0] ? lastMandal.data[0].created_at : null,
         };
@@ -142,14 +143,16 @@
       key: 'warehouse', name: 'Warehouse & Supply Chain', kind: 'live',
       note: 'Master Warehouse and Dark Store setup layer live (repo, domain, tables, atomic codes). Village Stores, transport routes, and orders not built yet — waiting on village geography and further build-out.',
       async load() {
-        const [warehouses, darkStores, lastStore] = await Promise.all([
+        const [warehouses, darkStores, lastStore, districts] = await Promise.all([
           fbcSb.from('master_warehouses').select('id', { count: 'exact', head: true }),
           fbcSb.from('dark_stores').select('id', { count: 'exact', head: true }),
           fbcSb.from('dark_stores').select('created_at').order('created_at', { ascending: false }).limit(1),
+          // One Dark Store per district, across every state.
+          fbcSb.from('districts').select('id', { count: 'exact', head: true }),
         ]);
         return {
           stat1: { value: warehouses.count || 0, label: 'Master Warehouses', warn: false },
-          stat2: { value: darkStores.count || 0, label: 'Dark Stores (of 28)', warn: false },
+          stat2: { value: darkStores.count || 0, label: districts.count ? `Dark Stores (of ${districts.count})` : 'Dark Stores', warn: false },
           lastActivity: lastStore.data && lastStore.data[0] ? lastStore.data[0].created_at : null,
         };
       }

@@ -231,13 +231,14 @@
 
   async function loadEverything() {
     const [{ data: positions }, { data: departments }] = await Promise.all([
-      fbcSb.from('fbc_admin_positions').select('id, position_code, level, status, department_id, fbc_departments(code, name), states(name), districts(name, region)'),
+      fbcSb.from('fbc_admin_positions').select('id, position_code, level, status, department_id, fbc_departments(code, name), states(id, name), districts(id, name, region)'),
       fbcSb.from('fbc_departments').select('id, code, name, active').eq('active', true).order('name'),
     ]);
     DEPARTMENTS = departments || [];
     ALL_POSITIONS = (positions || []).map(p => ({
       id: p.id, position_code: p.position_code, level: p.level, status: p.status,
       department_code: p.fbc_departments ? p.fbc_departments.code : '',
+      state_id: p.states ? p.states.id : null, district_id: p.districts ? p.districts.id : null,
       state_name: p.states ? p.states.name : '', district_name: p.districts ? p.districts.name : '',
     }));
 
@@ -253,13 +254,22 @@
     } catch (e) {}
   }
 
-  // Builds the "Statewide — N departments × (1 state + 28 district) = M positions"
-  // note from the actual loaded data, so it never goes stale again when a
-  // department is added or removed — no hardcoded numbers.
+  // Builds the "N departments × (S state + D district) = M positions" note from the loaded data:
+  // S = states with state-level seats, D = districts with district-level seats (counted by id, so
+  // same-named districts in different states stay apart). No hardcoded numbers, so it stays right
+  // when a department, a state (e.g. TG) or a district is added. If the seats loaded differ from
+  // the formula, both are shown.
   function buildScopeNote() {
+    const esc = window.VIPL_FBC_GEO.esc;
     const deptCount = DEPARTMENTS.length;
     const total = ALL_POSITIONS.length;
-    return `✅ Statewide — ${deptCount} department${deptCount === 1 ? '' : 's'} × (1 state + 28 district) = ${total} positions.`;
+    const stateRows = ALL_POSITIONS.filter(p => p.level === 'state');
+    const stateCount = new Set(stateRows.map(p => p.state_id || p.state_name).filter(Boolean)).size;
+    const districtCount = new Set(ALL_POSITIONS.filter(p => p.level === 'district').map(p => p.district_id || p.district_name).filter(Boolean)).size;
+    const stateNames = [...new Set(stateRows.map(p => p.state_name).filter(Boolean))].sort();
+    const expected = deptCount * (stateCount + districtCount);
+    const where = stateNames.length ? stateNames.map(esc).join(' + ') : 'Statewide';
+    return `✅ ${where} — ${deptCount} department${deptCount === 1 ? '' : 's'} × (${stateCount} state + ${districtCount} district) = ${expected} positions${expected === total ? '' : ` (${total} loaded)`}.`;
   }
 
   function renderAll() {

@@ -84,7 +84,15 @@
 <script>
   const WH_VIEW_ROLES = ['super_admin', 'admin', 'hr_manager', 'investor', 'director_1', 'director_2'];
   const WH_EDIT_ROLES = ['super_admin', 'admin', 'hr_manager'];
-  const REGION_ORDER = ['Uttarandhra', 'Coastal Andhra', 'Rayalaseema'];
+  // One state at a time, from ?state=CODE (default AP); see VIPL_FBC_GEO in shell.js. Regions
+  // are that state's district regions, so each state offers its own.
+  let STATE = null;
+  let STATES = [];
+  let REGION_ORDER = [];
+  const GEO = window.VIPL_FBC_GEO;
+  const esc = GEO.esc;
+  // District label with its state, e.g. "Krishna, AP".
+  const districtWithState = name => name ? `${name}, ${STATE.code}` : '';
 
   const FBC_URL = 'https://uwoptohruurhbhatwkiz.supabase.co';
   const FBC_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InV3b3B0b2hydXVyaGJoYXR3a2l6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODU0MzA0OTgsImV4cCI6MjEwMTAwNjQ5OH0.5pPk1JNy1xm2NCD9Xv6rZpDrf-jprFwaXtRk4WshL18';
@@ -108,7 +116,7 @@
           <div class="name">${w.name}</div>
           <span class="statusPill ${w.status}">${w.status === 'active' ? 'Active' : 'Inactive'}</span>
         </div>
-        <div class="meta"><span style="color:var(--blue); font-weight:700;">${w.code}</span> · ${w.region}${w.district_name ? ' · ' + w.district_name : ''}</div>
+        <div class="meta"><span style="color:var(--blue); font-weight:700;">${w.code}</span> · ${w.region}${w.district_name ? ' · ' + districtWithState(w.district_name) : ''}</div>
         ${CAN_EDIT ? `<span class="toggleBtn" onclick="toggleStatus('master_warehouses','${w.id}','${w.status === 'active' ? 'inactive' : 'active'}')">Mark ${w.status === 'active' ? 'Inactive' : 'Active'}</span>` : ''}
       </div>
     `;
@@ -124,7 +132,7 @@
           <div class="name">${s.name}</div>
           <span class="statusPill ${s.status}">${s.status === 'active' ? 'Active' : 'Inactive'}</span>
         </div>
-        <div class="meta"><span style="color:var(--blue); font-weight:700;">${s.code}</span> · ${s.district_name}${s.warehouse_name ? ' · supplied by ' + s.warehouse_name : ' · no warehouse linked'}</div>
+        <div class="meta"><span style="color:var(--blue); font-weight:700;">${s.code}</span> · ${districtWithState(s.district_name)}${s.warehouse_name ? ' · supplied by ' + s.warehouse_name : ' · no warehouse linked'}</div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px;">
           ${CAN_EDIT ? `<span class="toggleBtn" onclick="toggleStatus('dark_stores','${s.id}','${s.status === 'active' ? 'inactive' : 'active'}')">Mark ${s.status === 'active' ? 'Inactive' : 'Active'}</span>` : ''}
           ${CAN_REASSIGN ? `<span class="toggleBtn" onclick="openReassignModal('${s.id}')">Change Warehouse</span>` : ''}
@@ -191,7 +199,7 @@
       <div class="sectionHead">
         <h2>Dark Stores</h2>
         <div style="display:flex; align-items:center; gap:12px;">
-          <span class="count">${DARK_STORES.length} of 28 districts</span>
+          <span class="count">${DARK_STORES.length} of ${DISTRICTS.length} ${esc(STATE.name)} district${DISTRICTS.length === 1 ? '' : 's'}</span>
           ${CAN_EDIT ? `<button class="addBtn" onclick="openDarkStoreModal()">+ Add Dark Store</button>` : ''}
         </div>
       </div>
@@ -213,12 +221,13 @@
           <label>Region *</label>
           <select id="whRegion">
             <option value="">Select region…</option>
-            ${REGION_ORDER.map(r => `<option value="${r}">${r}</option>`).join('')}
+            ${REGION_ORDER.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}
           </select>
+          ${REGION_ORDER.length ? '' : `<div class="modalMsg">No regions are set on ${esc(STATE.name)}'s districts yet.</div>`}
           <label>Physical district (optional)</label>
           <select id="whDistrict">
             <option value="">Select district…</option>
-            ${DISTRICTS.map(d => `<option value="${d.code}">${d.name}</option>`).join('')}
+            ${DISTRICTS.map(d => `<option value="${esc(d.code)}">${esc(districtWithState(d.name))}</option>`).join('')}
           </select>
           <div class="modalBtns">
             <button class="confirmBtn" onclick="submitWarehouse()">Add Warehouse</button>
@@ -242,7 +251,7 @@
           <label>District * (one Dark Store per district)</label>
           <select id="dsDistrict">
             <option value="">Select district…</option>
-            ${availableDistricts.map(d => `<option value="${d.code}">${d.name} (${d.region})</option>`).join('')}
+            ${availableDistricts.map(d => `<option value="${esc(d.code)}">${esc(districtWithState(d.name))}${d.region ? ` (${esc(d.region)})` : ''}</option>`).join('')}
           </select>
           <label>Supplied by (optional)</label>
           <select id="dsWarehouse">
@@ -297,7 +306,8 @@
     try {
       const res = await fetch(MANAGE_ENDPOINT, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ access_token: token, action: 'create_dark_store', name, district_code, master_warehouse_id }),
+        // state_code (e.g. 'AP') names the state being viewed, which the district list was chosen from.
+        body: JSON.stringify({ access_token: token, action: 'create_dark_store', name, district_code, state_code: STATE.code, master_warehouse_id }),
       });
       const result = await res.json();
       if (!res.ok) { msg.style.color = '#C0392B'; msg.textContent = result.error || 'Failed.'; return; }
@@ -319,18 +329,23 @@
     } catch (e) {}
   };
 
+  // Only the chosen state's districts, warehouses and dark stores. Warehouses and dark stores
+  // belong to a state through their district; a warehouse with no district, through its region.
   async function loadEverything() {
-    const [{ data: districts }, { data: warehouses }, { data: darkStores }] = await Promise.all([
-      fbcSb.from('districts').select('id, code, name, region').order('name'),
+    const [districts, { data: warehouses }, { data: darkStores }] = await Promise.all([
+      GEO.districtsOf(fbcSb, STATE.id, 'id, code, name, region'),
       fbcSb.from('master_warehouses').select('id, code, name, region, status, district_id, districts(name)').order('name'),
       fbcSb.from('dark_stores').select('id, code, name, status, district_id, master_warehouse_id, districts(name), master_warehouses(name)').order('name'),
     ]);
     DISTRICTS = districts || [];
-    WAREHOUSES = (warehouses || []).map(w => ({
+    REGION_ORDER = GEO.regionsOf(DISTRICTS);
+    const inState = new Set(DISTRICTS.map(d => d.id));
+    const inStateWarehouse = w => w.district_id ? inState.has(w.district_id) : REGION_ORDER.includes(w.region);
+    WAREHOUSES = (warehouses || []).filter(inStateWarehouse).map(w => ({
       id: w.id, code: w.code, name: w.name, region: w.region, status: w.status,
       district_name: w.districts ? w.districts.name : null,
     }));
-    DARK_STORES = (darkStores || []).map(s => ({
+    DARK_STORES = (darkStores || []).filter(s => inState.has(s.district_id)).map(s => ({
       id: s.id, code: s.code, name: s.name, status: s.status, district_id: s.district_id,
       warehouse_id: s.master_warehouse_id,
       district_name: s.districts ? s.districts.name : '',
@@ -349,14 +364,33 @@
     CAN_EDIT = WH_EDIT_ROLES.includes(role);
     CAN_REASSIGN = WH_REASSIGN_ROLES.includes(role);
 
+    el.innerHTML = `<div id="sectionsArea">Loading…</div>`;
+    try {
+      const found = await GEO.resolveState(fbcSb);
+      STATES = found.states;
+      STATE = found.state;
+      if (!STATE) { el.innerHTML = GEO.notFoundHtml(found.code, STATES); return; }
+    } catch (e) {
+      el.innerHTML = `<div class="accessBox"><p>Couldn't load: ${esc(e.message)}</p></div>`;
+      return;
+    }
+    document.querySelector('.pageTitle').textContent = `Warehouse & Supply Chain — ${STATE.name}`;
+
     el.innerHTML = `
+      <div style="margin-bottom:14px;"><label for="stateSelect" style="font-size:12px; font-weight:700; color:var(--g3); margin-right:8px;">State</label>${GEO.stateSelectHtml(STATES, STATE, 'stateSelect')}</div>
       <div class="draftNote">⚠️ Setup stage — tracking which warehouses and dark stores exist and whether they're active. Transport routes, orders, and Village Stores come later.</div>
       ${!CAN_EDIT ? `<div class="viewOnlyNote">👁️ View-only — adding and toggling status is restricted to Super Admin, Admin, and HR Manager.</div>` : ''}
       <div id="sectionsArea">Loading…</div>
       <div id="modalArea"></div>
     `;
+    GEO.bindStateSelect('stateSelect');
 
-    await loadEverything();
+    try {
+      await loadEverything();
+    } catch (e) {
+      document.getElementById('sectionsArea').innerHTML = `<div class="accessBox"><p>Couldn't load: ${esc(e.message)}</p></div>`;
+      return;
+    }
     renderSections();
   };
 </script>

@@ -50,7 +50,7 @@
   <div id="sidebar"></div>
   <div id="mainArea">
     <h1 class="pageTitle">Subscriber Workflow</h1>
-    <div class="lead">Same dashboard CRM_HD/CEO see on the FBC Network side — statewide, full read/write.</div>
+    <div class="lead">Same dashboard CRM_HD/CEO see on the FBC Network side — every state, full read/write.</div>
     <div id="subContent"></div>
   </div>
 </div>
@@ -73,6 +73,63 @@
   const PLANS_ENDPOINT = FBC_URL + '/functions/v1/manage-subscription-plans';
 
   let SUBSCRIBERS = [], PLANS = [], VILLAGES = [], OPEN_ROW = null;
+
+  // ── Where a village is: village > mandal > district, state ──
+  // manage-subscribers sends village and mandal names. District and state come from its reply when
+  // it sends them (district_name, state_name / state_code), otherwise from the FBC seats, which
+  // carry village_id with their district and state (read-only public key, as on the FBC dashboards).
+  const FBC_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InV3b3B0b2hydXVyaGJoYXR3a2l6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODU0MzA0OTgsImV4cCI6MjEwMTAwNjQ5OH0.5pPk1JNy1xm2NCD9Xv6rZpDrf-jprFwaXtRk4WshL18';
+  const fbcSb = supabase.createClient(FBC_URL, FBC_ANON_KEY);
+  const VILLAGE_GEO = new Map(); // village id -> { district, state }
+  let VILLAGE_GEO_PROMISE = null;
+  function loadVillageGeo() {
+    if (!VILLAGE_GEO_PROMISE) {
+      VILLAGE_GEO_PROMISE = (async () => {
+        const PAGE = 1000;
+        for (let from = 0; ; from += PAGE) {
+          const { data, error } = await fbcSb.from('fbc_positions')
+            .select('village_id, districts(name), states(name, code)')
+            .not('village_id', 'is', null).order('id').range(from, from + PAGE - 1);
+          if (error) throw error;
+          (data || []).forEach(r => {
+            if (VILLAGE_GEO.has(r.village_id)) return;
+            VILLAGE_GEO.set(r.village_id, {
+              district: r.districts ? r.districts.name : '',
+              state: r.states ? (r.states.code || r.states.name) : '',
+            });
+          });
+          if (!data || data.length < PAGE) break;
+        }
+      })();
+      VILLAGE_GEO_PROMISE.catch(() => { VILLAGE_GEO_PROMISE = null; });
+    }
+    return VILLAGE_GEO_PROMISE;
+  }
+  // A subscriber's village id: its own, or the village with the same name and mandal.
+  function villageIdOf(s) {
+    if (s.village_id) return s.village_id;
+    const v = VILLAGES.find(x => x.name === s.village_name && x.mandal_name === s.mandal_name);
+    return v ? v.id : null;
+  }
+  // "Mandal > District, State" (whatever is known), for a row with village and mandal names.
+  function placeTail(row, villageId) {
+    const g = VILLAGE_GEO.get(villageId) || {};
+    const district = row.district_name || g.district || '';
+    const state = row.state_code || row.state_name || g.state || '';
+    const tail = [row.mandal_name, district].filter(Boolean).join(' > ');
+    return tail + (state ? (tail ? ', ' : '') + state : '');
+  }
+  function villageOptionsHtml() {
+    return `<option value="">Select village…</option>${VILLAGES.map(v => {
+      const tail = placeTail(v, v.id);
+      return `<option value="${esc(v.id)}">${esc(v.name)}${tail ? ' > ' + esc(tail) : ''}</option>`;
+    }).join('')}`;
+  }
+  function refreshPlaces() {
+    renderSubsTable();
+    const sel = document.getElementById('enVillage');
+    if (sel) { const keep = sel.value; sel.innerHTML = villageOptionsHtml(); sel.value = keep; }
+  }
 
   async function callFn(endpoint, payload) {
     const { data: { session } } = await VIPL.sb.auth.getSession();
@@ -110,7 +167,7 @@
           <div class="formGrid">
             <div><label>Full Name *</label><input id="enFullName" placeholder="Subscriber name"></div>
             <div><label>Phone</label><input id="enPhone" placeholder="Phone number"></div>
-            <div><label>Village *</label><select id="enVillage"><option value="">Select village…</option>${VILLAGES.map(v => `<option value="${v.id}">${v.name} (${v.mandal_name})</option>`).join('')}</select></div>
+            <div><label>Village *</label><select id="enVillage">${villageOptionsHtml()}</select></div>
             <div><label>Plan</label><select id="enPlan"><option value="">No plan yet (inactive)</option>${PLANS.filter(p=>p.is_active).map(p => `<option value="${p.id}">${p.name} — ₹${p.price}/${p.period_years}yr</option>`).join('')}</select></div>
           </div>
           <button class="primary" onclick="enrollSubscriber()">Enroll Subscriber</button>
@@ -136,6 +193,8 @@
       `;
       renderSubsTable();
       renderPlanList();
+      // District and state fill in when the village list arrives; the page works without them.
+      if (!VILLAGE_GEO.size) loadVillageGeo().then(refreshPlaces).catch(() => {});
     } catch (e) {
       container.innerHTML = `<div class="accessBox"><p>Couldn't load: ${e.message}</p></div>`;
     }
@@ -147,7 +206,7 @@
       <tr>
         <td class="code">${s.subscriber_code || '—'}</td>
         <td>${s.full_name}<div style="color:var(--g3);font-size:11px;">${s.phone || ''}</div></td>
-        <td>${s.village_name}<div style="color:var(--g3);font-size:11px;">${s.mandal_name}</div></td>
+        <td>${esc(s.village_name)}<div style="color:var(--g3);font-size:11px;">${esc(placeTail(s, villageIdOf(s)))}</div></td>
         <td>${s.plan_name ? s.plan_name + ' · ₹' + s.plan_price : '—'}</td>
         <td style="font-size:11px;color:var(--g3);">${s.assigned_fo_code || '—'}</td>
         <td><span class="statusPill ${s.status}">${s.status}</span></td>
