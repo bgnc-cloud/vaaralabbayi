@@ -50,7 +50,8 @@
   <div id="sidebar"></div>
   <div id="mainArea">
     <h1 class="pageTitle">Subscriber Workflow</h1>
-    <div class="lead">Same dashboard CRM_HD/CEO see on the FBC Network side — every state, full read/write.</div>
+    <div class="lead">Same dashboard CRM_HD/CEO see on the FBC Network side — one state or all states, full read/write.</div>
+    <div id="subStateBar" style="margin-bottom:14px;"></div>
     <div id="subContent"></div>
   </div>
 </div>
@@ -88,7 +89,7 @@
         const PAGE = 1000;
         for (let from = 0; ; from += PAGE) {
           const { data, error } = await fbcSb.from('fbc_positions')
-            .select('village_id, districts(name), states(name, code)')
+            .select('village_id, districts(name), states(id, name, code)')
             .not('village_id', 'is', null).order('id').range(from, from + PAGE - 1);
           if (error) throw error;
           (data || []).forEach(r => {
@@ -96,6 +97,7 @@
             VILLAGE_GEO.set(r.village_id, {
               district: r.districts ? r.districts.name : '',
               state: r.states ? (r.states.code || r.states.name) : '',
+              stateId: r.states ? r.states.id : null,
             });
           });
           if (!data || data.length < PAGE) break;
@@ -119,8 +121,26 @@
     const tail = [row.mandal_name, district].filter(Boolean).join(' > ');
     return tail + (state ? (tail ? ', ' : '') + state : '');
   }
+  // ── Page-level state: ?state=CODE (default AP) or All States (?state=ALL); see VIPL_FBC_GEO in
+  // shell.js. Subscribers and villages carry no state of their own here, so with one state chosen
+  // they are kept by their village's state (from VILLAGE_GEO, or the server's state fields if it
+  // sends them). A village whose state is not known is left out of a one-state view.
+  const GEO = window.VIPL_FBC_GEO;
+  let PAGE_STATE = null;   // null = All States
+  let PAGE_STATES = [];
+  function inScope(row, villageId) {
+    if (!PAGE_STATE) return true;
+    const g = VILLAGE_GEO.get(villageId);
+    if (g && g.stateId) return g.stateId === PAGE_STATE.id;
+    if (row.state_code) return String(row.state_code).toUpperCase() === String(PAGE_STATE.code).toUpperCase();
+    if (row.state_name) return row.state_name === PAGE_STATE.name;
+    return false;
+  }
+  const shownSubscribers = () => SUBSCRIBERS.filter(s => inScope(s, villageIdOf(s)));
+  const shownVillages = () => VILLAGES.filter(v => inScope(v, v.id));
+
   function villageOptionsHtml() {
-    return `<option value="">Select village…</option>${VILLAGES.map(v => {
+    return `<option value="">Select village…</option>${shownVillages().map(v => {
       const tail = placeTail(v, v.id);
       return `<option value="${esc(v.id)}">${esc(v.name)}${tail ? ' > ' + esc(tail) : ''}</option>`;
     }).join('')}`;
@@ -153,8 +173,11 @@
         callFn(SUBSCRIBERS_ENDPOINT, { action: 'list_villages' }),
       ]);
       SUBSCRIBERS = subsRes.subscribers; PLANS = plansRes.plans; VILLAGES = villagesRes.villages;
-      const total = SUBSCRIBERS.length;
-      const active = SUBSCRIBERS.filter(s => s.status === 'active').length;
+      // One state: its villages must be known before anything is counted.
+      if (PAGE_STATE) await loadVillageGeo();
+      const shown = shownSubscribers();
+      const total = shown.length;
+      const active = shown.filter(s => s.status === 'active').length;
 
       container.innerHTML = `
         <div class="statsRow">
@@ -162,6 +185,7 @@
           <div class="statBox"><div class="v">${active}</div><div class="l">Active</div></div>
           <div class="statBox"><div class="v">${total - active}</div><div class="l">Inactive</div></div>
         </div>
+        <div style="font-size:12px;color:var(--g3);margin:-4px 0 12px;">Counts and lists: ${esc(GEO.scopeName(PAGE_STATE))}.</div>
         <div class="card">
           <b>Enroll New Subscriber</b>
           <div class="formGrid">
@@ -202,7 +226,7 @@
 
   function renderSubsTable() {
     const body = document.getElementById('subsTableBody');
-    body.innerHTML = SUBSCRIBERS.map(s => `
+    body.innerHTML = shownSubscribers().map(s => `
       <tr>
         <td class="code">${s.subscriber_code || '—'}</td>
         <td>${s.full_name}<div style="color:var(--g3);font-size:11px;">${s.phone || ''}</div></td>
@@ -213,7 +237,7 @@
         <td><span class="expandBtn" onclick="toggleRow('${s.id}')">${OPEN_ROW === s.id ? 'Close' : 'View'}</span></td>
       </tr>
       ${OPEN_ROW === s.id ? `<tr class="detailRow"><td colspan="7">${detailHtml(s)}</td></tr>` : ''}
-    `).join('') || '<tr><td colspan="7" style="color:var(--g3);">No subscribers yet.</td></tr>';
+    `).join('') || `<tr><td colspan="7" style="color:var(--g3);">No subscribers in ${esc(GEO.scopeName(PAGE_STATE))} yet.</td></tr>`;
   }
 
   function detailHtml(s) {
@@ -395,6 +419,19 @@
     }
     CAN_EDIT_PLANS = PLAN_EDIT_ROLES.includes(role);
     el.innerHTML = `<p style="color:var(--g3); font-size:13px;">Loading…</p>`;
+    try {
+      const found = await GEO.resolveState(fbcSb, null, { allowAll: true });
+      PAGE_STATES = found.states;
+      PAGE_STATE = found.state;
+      if (!found.all && !PAGE_STATE) { el.innerHTML = GEO.notFoundHtml(found.code, PAGE_STATES, { allowAll: true }); return; }
+    } catch (e) {
+      el.innerHTML = `<div class="accessBox"><p>Couldn't load states: ${esc(e.message)}</p></div>`;
+      return;
+    }
+    document.querySelector('.pageTitle').textContent = `Subscriber Workflow — ${GEO.scopeName(PAGE_STATE)}`;
+    document.getElementById('subStateBar').innerHTML =
+      `<label for="stateSelect" style="font-size:12px; font-weight:700; color:var(--g3); margin-right:8px;">State</label>${GEO.stateSelectHtml(PAGE_STATES, PAGE_STATE, 'stateSelect', { allowAll: true })}`;
+    GEO.bindStateSelect('stateSelect');
     await loadAll();
   };
 </script>

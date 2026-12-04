@@ -373,13 +373,18 @@ window.VIPL_PL = (function () {
 // a time take it from ?state=CODE (default AP) through these helpers, so they agree on the code,
 // the default and how a state's districts are found. Every function takes the page's own FBC
 // Network client (fbcSb).
-//   resolveState(fbcSb[, code]) -> { states, state, code }   state is null if no state has the code
+//   resolveState(fbcSb[, code][, { allowAll }]) -> { states, state, code, all }
+//       state is null if no state has the code. With allowAll, ?state=ALL gives all: true (no
+//       state filter); pages without allowAll always show one state.
 //   districtsOf(fbcSb, stateId[, columns]) -> that state's districts, sorted by name
 //   regionsOf(districts) -> distinct non-empty district regions, sorted by name
-//   stateSelectHtml(states, state, id) / bindStateSelect(id) -> a picker that reloads with ?state=
-//   notFoundHtml(code, states) -> message with a link to each known state
+//   stateSelectHtml(states, state, id[, { allowAll }]) / bindStateSelect(id) -> a picker that
+//       reloads with ?state= ("All States" first when allowAll; selected when state is null)
+//   scopeName(state) -> the state's name, or "All States"
+//   notFoundHtml(code, states[, { allowAll }]) -> message with a link to each known state
 window.VIPL_FBC_GEO = (function () {
   const DEFAULT_STATE_CODE = 'AP';
+  const ALL_STATES_CODE = 'ALL';
   const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
   function codeFromUrl() {
@@ -393,13 +398,16 @@ window.VIPL_FBC_GEO = (function () {
     return u.toString();
   }
 
-  async function resolveState(fbcSb, code) {
+  async function resolveState(fbcSb, code, opts) {
     const { data, error } = await fbcSb.from('states').select('id, code, name').order('name');
     if (error) throw error;
     const states = data || [];
     const want = String(code || codeFromUrl()).toUpperCase();
-    return { states, state: states.find(s => String(s.code || '').toUpperCase() === want) || null, code: want };
+    if (opts && opts.allowAll && want === ALL_STATES_CODE) return { states, state: null, code: want, all: true };
+    return { states, state: states.find(s => String(s.code || '').toUpperCase() === want) || null, code: want, all: false };
   }
+
+  function scopeName(state) { return state ? state.name : 'All States'; }
 
   // A state's districts, by districts.state_id. A state with no districts seeded yet gives [].
   async function districtsOf(fbcSb, stateId, columns) {
@@ -413,8 +421,9 @@ window.VIPL_FBC_GEO = (function () {
       .sort((a, b) => a.localeCompare(b, 'en'));
   }
 
-  function stateSelectHtml(states, state, id) {
-    return `<select id="${esc(id)}" aria-label="State">${(states || []).map(s =>
+  function stateSelectHtml(states, state, id, opts) {
+    const all = opts && opts.allowAll ? `<option value="${ALL_STATES_CODE}"${state ? '' : ' selected'}>All States</option>` : '';
+    return `<select id="${esc(id)}" aria-label="State">${all}${(states || []).map(s =>
       `<option value="${esc(s.code)}"${state && s.id === state.id ? ' selected' : ''}>${esc(s.name)} (${esc(s.code)})</option>`).join('')}</select>`;
   }
 
@@ -423,12 +432,14 @@ window.VIPL_FBC_GEO = (function () {
     if (sel) sel.onchange = () => { location.assign(urlForState(sel.value)); };
   }
 
-  function notFoundHtml(code, states) {
-    const links = (states || []).map(s => `<a href="${esc(urlForState(s.code))}">${esc(s.name)} (${esc(s.code)})</a>`).join(' · ');
+  function notFoundHtml(code, states, opts) {
+    const choices = (opts && opts.allowAll ? [{ code: ALL_STATES_CODE, label: 'All States' }] : [])
+      .concat((states || []).map(s => ({ code: s.code, label: `${s.name} (${s.code})` })));
+    const links = choices.map(c => `<a href="${esc(urlForState(c.code))}">${esc(c.label)}</a>`).join(' · ');
     return `<div class="accessBox"><h2>Unknown state</h2><p>No FBC Network state has the code “${esc(code)}”.${links ? ` Choose one: ${links}` : ''}</p></div>`;
   }
 
-  return Object.freeze({ esc, DEFAULT_STATE_CODE, codeFromUrl, urlForState, resolveState, districtsOf, regionsOf, stateSelectHtml, bindStateSelect, notFoundHtml });
+  return Object.freeze({ esc, DEFAULT_STATE_CODE, ALL_STATES_CODE, scopeName, codeFromUrl, urlForState, resolveState, districtsOf, regionsOf, stateSelectHtml, bindStateSelect, notFoundHtml });
 })();
 
 function renderSidebar() {

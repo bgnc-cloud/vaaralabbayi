@@ -98,6 +98,12 @@
 
   let ALL_POSITIONS = [];
   let ROSTER_BY_POSITION = {};
+  // Page-level state, from ?state=CODE (default AP) or "All States" (?state=ALL); see VIPL_FBC_GEO
+  // in shell.js. With one state, only its seats load (fbc_admin_positions.state_id), so the rows,
+  // totals and the formula all follow it.
+  const GEO = window.VIPL_FBC_GEO;
+  let PAGE_STATE = null;   // null = All States
+  let PAGE_STATES = [];
   let DEPARTMENTS = [];
 
   async function getToken() {
@@ -230,8 +236,10 @@
   };
 
   async function loadEverything() {
+    let positionsQuery = fbcSb.from('fbc_admin_positions').select('id, position_code, level, status, department_id, fbc_departments(code, name), states(id, name), districts(id, name, region)');
+    if (PAGE_STATE) positionsQuery = positionsQuery.eq('state_id', PAGE_STATE.id);
     const [{ data: positions }, { data: departments }] = await Promise.all([
-      fbcSb.from('fbc_admin_positions').select('id, position_code, level, status, department_id, fbc_departments(code, name), states(id, name), districts(id, name, region)'),
+      positionsQuery,
       fbcSb.from('fbc_departments').select('id, code, name, active').eq('active', true).order('name'),
     ]);
     DEPARTMENTS = departments || [];
@@ -268,7 +276,7 @@
     const districtCount = new Set(ALL_POSITIONS.filter(p => p.level === 'district').map(p => p.district_id || p.district_name).filter(Boolean)).size;
     const stateNames = [...new Set(stateRows.map(p => p.state_name).filter(Boolean))].sort();
     const expected = deptCount * (stateCount + districtCount);
-    const where = stateNames.length ? stateNames.map(esc).join(' + ') : 'Statewide';
+    const where = PAGE_STATE ? esc(PAGE_STATE.name) : (stateNames.length ? stateNames.map(esc).join(' + ') : 'All States');
     return `✅ ${where} — ${deptCount} department${deptCount === 1 ? '' : 's'} × (${stateCount} state + ${districtCount} district) = ${expected} positions${expected === total ? '' : ` (${total} loaded)`}.`;
   }
 
@@ -295,12 +303,24 @@
       el.innerHTML = `<div class="accessBox"><div class="emoji">🔒</div><h2>Restricted</h2><p>Visible to Super Admin, Admin, and HR Manager.</p></div>`;
       return;
     }
+    try {
+      const found = await GEO.resolveState(fbcSb, null, { allowAll: true });
+      PAGE_STATES = found.states;
+      PAGE_STATE = found.state;
+      if (!found.all && !PAGE_STATE) { el.innerHTML = GEO.notFoundHtml(found.code, PAGE_STATES, { allowAll: true }); return; }
+    } catch (e) {
+      el.innerHTML = `<div class="accessBox"><p>Couldn't load states: ${GEO.esc(e.message)}</p></div>`;
+      return;
+    }
+    document.querySelector('.pageTitle').textContent = `FBC Admin Team — ${GEO.scopeName(PAGE_STATE)}`;
     el.innerHTML = `
+      <div style="margin-bottom:14px;"><label for="stateSelect" style="font-size:12px; font-weight:700; color:var(--g3); margin-right:8px;">State</label>${GEO.stateSelectHtml(PAGE_STATES, PAGE_STATE, 'stateSelect', { allowAll: true })}</div>
       <div id="scopeNoteArea"></div>
       <div id="statsArea">Loading…</div>
       <div class="deptGrid" id="deptGrid"></div>
       <div id="modalArea"></div>
     `;
+    GEO.bindStateSelect('stateSelect');
     await loadEverything();
     renderAll();
   };

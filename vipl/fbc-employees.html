@@ -155,6 +155,18 @@
     division: ['revenue_division_id', 'revenue_division_name'], mandal: ['mandal_id', 'mandal_name'], village: ['village_id', 'village_name'],
   };
   const emptySelection = role => ({ role: role || '', state: '', district: '', division: '', mandal: '', village: '' });
+
+  // Page-level state, from ?state=CODE (default AP) or "All States" (?state=ALL); see VIPL_FBC_GEO
+  // in shell.js. With one state, only its vacant seats load (fbc_positions.state_id), so the role
+  // counts and every list follow it, and the State step is skipped. With All States, the State
+  // step comes first.
+  const GEO = window.VIPL_FBC_GEO;
+  let PAGE_STATE = null;   // null = All States
+  let PAGE_STATES = [];
+  function stepsFor(role) {
+    const steps = ROLE_GEO_STEPS[role] || [];
+    return PAGE_STATE ? steps.filter(s => s !== 'state') : steps;
+  }
   const VIPL_ROLE_LABELS = {
     super_admin: 'Super Admin', admin: 'Admin', hr_manager: 'HR Manager',
     director_1: 'Director', director_2: 'Director', accountant: 'Accountant',
@@ -244,7 +256,7 @@
 
   function renderFlow() {
     const container = document.getElementById('flowSteps');
-    const steps = ROLE_GEO_STEPS[SELECTION.role] || [];
+    const steps = stepsFor(SELECTION.role);
     let html = '';
     let runningFilter = emptySelection(SELECTION.role);
     for (const step of steps) {
@@ -278,7 +290,7 @@
   function renderMatch() {
     const box = document.getElementById('matchArea');
     if (!SELECTION.role) { box.innerHTML = ''; document.getElementById('hireFormArea').innerHTML = ''; return; }
-    const steps = ROLE_GEO_STEPS[SELECTION.role] || [];
+    const steps = stepsFor(SELECTION.role);
     const allStepsChosen = steps.every(s => SELECTION[s]);
     if (!allStepsChosen) { box.innerHTML = ''; document.getElementById('hireFormArea').innerHTML = ''; return; }
 
@@ -515,11 +527,14 @@
   async function loadVacantPositions() {
     let data;
     try {
-      data = await fetchAllRows(() => fbcSb
-        .from('fbc_positions')
-        .select(`id, position_code, status, fbc_roles(code), states(id, name), districts(id, name), revenue_divisions(id, name), mandals(id, name), villages(id, name)`)
-        .eq('status', 'vacant')
-        .order('position_code'));
+      data = await fetchAllRows(() => {
+        let q = fbcSb
+          .from('fbc_positions')
+          .select(`id, position_code, status, fbc_roles(code), states(id, name), districts(id, name), revenue_divisions(id, name), mandals(id, name), villages(id, name)`)
+          .eq('status', 'vacant');
+        if (PAGE_STATE) q = q.eq('state_id', PAGE_STATE.id);
+        return q.order('position_code');
+      });
     } catch (error) {
       document.getElementById('fbcContent').innerHTML = `<div class="accessBox"><p>Couldn't load positions: ${error.message}</p></div>`;
       return;
@@ -544,6 +559,17 @@
       return;
     }
 
+    try {
+      const found = await GEO.resolveState(fbcSb, null, { allowAll: true });
+      PAGE_STATES = found.states;
+      PAGE_STATE = found.state;
+      if (!found.all && !PAGE_STATE) { el.innerHTML = GEO.notFoundHtml(found.code, PAGE_STATES, { allowAll: true }); return; }
+    } catch (e) {
+      el.innerHTML = `<div class="accessBox"><p>Couldn't load states: ${escapeHtml(e.message)}</p></div>`;
+      return;
+    }
+    document.querySelector('.pageTitle').textContent = `FBC Employees — ${GEO.scopeName(PAGE_STATE)}`;
+
     await loadVacantPositions();
     const roleCounts = {};
     ALL_VACANT.forEach(p => { roleCounts[p.role_code] = (roleCounts[p.role_code] || 0) + 1; });
@@ -552,17 +578,23 @@
     el.innerHTML = `
       <div class="hireCard">
         <div class="stepBlock">
+          <label class="stepLabel" for="stateSelect">State</label>
+          ${GEO.stateSelectHtml(PAGE_STATES, PAGE_STATE, 'stateSelect', { allowAll: true })}
+        </div>
+        <div class="stepBlock">
           <label class="stepLabel">Which role are you hiring for?</label>
           <select id="roleSelect">
             <option value="">Select role…</option>
             ${roleOrder.filter(r => roleCounts[r]).map(r => `<option value="${r}">${r} (${roleCounts[r]} vacant)</option>`).join('')}
           </select>
+          ${Object.keys(roleCounts).length ? '' : `<div class="noneMsg">No vacant seats in ${escapeHtml(GEO.scopeName(PAGE_STATE))}.</div>`}
         </div>
         <div id="flowSteps"></div>
         <div id="matchArea"></div>
         <div id="hireFormArea"></div>
       </div>
     `;
+    GEO.bindStateSelect('stateSelect');
     document.getElementById('roleSelect').onchange = (e) => {
       SELECTION = emptySelection(e.target.value);
       MATCHED_POSITION = null;

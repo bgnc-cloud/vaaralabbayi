@@ -167,6 +167,8 @@
     <!-- D. People and roles (FBC view roles) -->
     <section class="ovSection" id="secPeople" hidden aria-labelledby="hdPeople" aria-busy="true">
       <h2 class="ovSecHd" id="hdPeople">People and roles</h2>
+      <!-- State for both FBC sections (D and E): ?state=CODE or All States, see VIPL_FBC_GEO in shell.js. -->
+      <div id="fbcStateBar" style="margin:0 0 12px;"></div>
       <div id="peopleBody"></div>
     </section>
 
@@ -389,14 +391,34 @@
     const skel = '<div class="tileGrid">' + '<div class="tile"><div class="skel" style="width:40%"></div><div class="skel"></div></div>'.repeat(5) + '</div>';
     peopleBody.innerHTML = skel; geoBody.innerHTML = skel;
 
-    let positions, districts;
+    // Both sections follow one state (?state=CODE) or All States (?state=ALL), like the FBC pages:
+    // with a state, only its seats and districts are counted (state_id on both tables). Unlike the
+    // FBC pages (default AP), the Overview shows All States when the URL has no ?state.
+    const hasStateParam = !!(new URLSearchParams(location.search).get('state') || '').trim();
+    const GEO = window.VIPL_FBC_GEO;
+    let positions, districts, scope, stateList;
     try {
       // Client is created only here, so roles without FBC access never touch it.
       const fbcSb = supabase.createClient(FBC_URL, FBC_ANON_KEY);
+      const found = await GEO.resolveState(fbcSb, hasStateParam ? null : GEO.ALL_STATES_CODE, { allowAll: true });
+      stateList = found.states;
+      if (!found.all && !found.state) {
+        peopleBody.innerHTML = GEO.notFoundHtml(found.code, stateList, { allowAll: true }); geoBody.innerHTML = '';
+        secP.removeAttribute('aria-busy'); secG.removeAttribute('aria-busy');
+        return;
+      }
+      scope = found.state;
+      document.getElementById('fbcStateBar').innerHTML =
+        `<label for="fbcStateSelect" class="ovSecHd" style="margin-right:8px;">State</label>${GEO.stateSelectHtml(stateList, scope, 'fbcStateSelect', { allowAll: true })}`;
+      GEO.bindStateSelect('fbcStateSelect');
       [positions, districts] = await Promise.all([
         // Seat data only — no roster / employee details are requested.
-        fetchAllRowsFast(opts => fbcSb.from('fbc_positions').select('status, state_id, district_id, village_id, fbc_roles(code)', opts)),
-        fbcSb.from('districts').select('id, name').then(r => { if (r.error) throw r.error; return r.data || []; }),
+        fetchAllRowsFast(opts => {
+          const q = fbcSb.from('fbc_positions').select('status, state_id, district_id, village_id, fbc_roles(code)', opts);
+          return scope ? q.eq('state_id', scope.id) : q;
+        }),
+        (scope ? fbcSb.from('districts').select('id, name, state_id').eq('state_id', scope.id) : fbcSb.from('districts').select('id, name, state_id'))
+          .then(r => { if (r.error) throw r.error; return r.data || []; }),
       ]);
     } catch (e) {
       const msg = `<div class="secErr">Couldn't load FBC data: ${esc(e && e.message ? e.message : 'unknown error')}</div>`;
@@ -421,7 +443,7 @@
         ${soonTile('Subscribers', 'No count-only source yet')}
         ${soonTile('Digital Stores', 'Not tracked in the portal yet')}
       </div>
-      <div class="secNote">${anySeats ? 'Filled = seats with an active appointment, as on the FBC Dashboard. Counts only.' : 'No FBC seats have been set up yet.'}</div>`;
+      <div class="secNote">${anySeats ? `${esc(GEO.scopeName(scope))}. Filled = seats with an active appointment, as on the FBC Dashboard. Counts only.` : `No FBC seats have been set up yet in ${esc(GEO.scopeName(scope))}.`}</div>`;
     secP.removeAttribute('aria-busy');
 
     // ── E. Geography: where FBC seats exist, and top districts by field team (FO) seats
@@ -437,8 +459,11 @@
         if (p.status === 'active') d.filled++;
       }
     });
+    // Under All States, each district name carries its state code, so same-named districts stay apart.
+    const codeByState = {};
+    (stateList || []).forEach(s => { codeByState[s.id] = s.code; });
     const nameById = {};
-    districts.forEach(d => { nameById[d.id] = d.name; });
+    districts.forEach(d => { nameById[d.id] = !scope && codeByState[d.state_id] ? `${d.name} (${codeByState[d.state_id]})` : d.name; });
     const top = Object.entries(foByDistrict)
       .map(([id, v]) => ({ name: nameById[id] || 'Unnamed district', ...v }))
       .sort((a, b) => b.seats - a.seats || b.filled - a.filled || a.name.localeCompare(b.name))
@@ -452,7 +477,7 @@
             ${tile('Districts', n(dists.size), districts.length ? `of ${n(districts.length)} with FBC seats` : 'with FBC seats')}
             ${tile('Villages', n(villages.size), 'with FBC seats')}
           </div>
-          <div class="secNote">Planned coverage: places where FBC seats exist (filled or vacant).</div>
+          <div class="secNote">Planned coverage in ${esc(GEO.scopeName(scope))}: places where FBC seats exist (filled or vacant).</div>
         </div>
         <div class="chartCard">
           <h2>Top districts by field team</h2>

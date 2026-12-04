@@ -151,8 +151,10 @@
           fbcSb.from('districts').select('id', { count: 'exact', head: true }),
         ]);
         return {
-          stat1: { value: warehouses.count || 0, label: 'Master Warehouses', warn: false },
-          stat2: { value: darkStores.count || 0, label: districts.count ? `Dark Stores (of ${districts.count})` : 'Dark Stores', warn: false },
+          // Company-wide status board: totals across all states, labelled so (per-state counts are
+          // on warehouse-management.html).
+          stat1: { value: warehouses.count || 0, label: 'Master Warehouses (all states)', warn: false },
+          stat2: { value: darkStores.count || 0, label: districts.count ? `Dark Stores (of ${districts.count}, all states)` : 'Dark Stores (all states)', warn: false },
           lastActivity: lastStore.data && lastStore.data[0] ? lastStore.data[0].created_at : null,
         };
       }
