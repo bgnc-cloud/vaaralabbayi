@@ -94,6 +94,37 @@
   // District label with its state, e.g. "Krishna, AP".
   const districtWithState = name => name ? `${name}, ${STATE.code}` : '';
 
+  // ── The state new warehouses and dark stores are created in ──
+  // Read from the page's State dropdown, and accepted only when it names the one state this page
+  // loaded (the district and region lists are that state's). Anything else ("All States", an
+  // empty or unknown value, or a dropdown not matching the loaded state) is no single state, and
+  // the create forms are blocked with an inline message.
+  const NO_STATE_MSG = 'Choose one state in the State dropdown above before adding. Warehouses and dark stores are created in a single state.';
+  function chosenCreateState() {
+    const sel = document.getElementById('stateSelect');
+    const code = sel ? String(sel.value || '').trim().toUpperCase() : '';
+    if (!STATE || !code || code === GEO.ALL_STATES_CODE) return null;
+    return String(STATE.code || '').toUpperCase() === code ? STATE : null;
+  }
+  // Read-only State line at the top of a create form.
+  function stateFieldHtml(state) {
+    return `
+      <label>State</label>
+      <div style="padding:10px 12px; border:1px solid var(--border); border-radius:8px; background:var(--off); font-size:13.5px; font-weight:700;">${esc(state.name)} (${esc(state.code)})</div>
+      <div style="font-size:11.5px; color:var(--g3); margin-top:4px;">From the State dropdown above. To add in another state, switch it first.</div>`;
+  }
+  // A create form with no single state: the message and Close only, nothing to submit.
+  function blockedModalHtml(title) {
+    return `
+      <div class="modalBackdrop open" id="modalBackdrop">
+        <div class="modalBox">
+          <h3>${esc(title)}</h3>
+          <div class="modalMsg" id="modalMsg" role="alert" style="color:#C0392B;">${esc(NO_STATE_MSG)}</div>
+          <div class="modalBtns"><button class="cancelBtn" onclick="closeModal()">Close</button></div>
+        </div>
+      </div>`;
+  }
+
   const FBC_URL = 'https://uwoptohruurhbhatwkiz.supabase.co';
   const FBC_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InV3b3B0b2hydXVyaGJoYXR3a2l6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODU0MzA0OTgsImV4cCI6MjEwMTAwNjQ5OH0.5pPk1JNy1xm2NCD9Xv6rZpDrf-jprFwaXtRk4WshL18';
   const fbcSb = supabase.createClient(FBC_URL, FBC_ANON_KEY);
@@ -212,10 +243,13 @@
   }
 
   window.openWarehouseModal = function() {
+    const state = chosenCreateState();
+    if (!state) { document.getElementById('modalArea').innerHTML = blockedModalHtml('Add Master Warehouse'); return; }
     document.getElementById('modalArea').innerHTML = `
       <div class="modalBackdrop open" id="modalBackdrop">
         <div class="modalBox">
           <h3>Add Master Warehouse</h3>
+          ${stateFieldHtml(state)}
           <label>Name *</label>
           <input type="text" id="whName" placeholder="e.g. Vizag Master Warehouse">
           <label>Region *</label>
@@ -240,12 +274,15 @@
   };
 
   window.openDarkStoreModal = function() {
+    const state = chosenCreateState();
+    if (!state) { document.getElementById('modalArea').innerHTML = blockedModalHtml('Add Dark Store'); return; }
     const coveredDistrictIds = new Set(DARK_STORES.map(s => s.district_id));
     const availableDistricts = DISTRICTS.filter(d => !coveredDistrictIds.has(d.id));
     document.getElementById('modalArea').innerHTML = `
       <div class="modalBackdrop open" id="modalBackdrop">
         <div class="modalBox">
           <h3>Add Dark Store</h3>
+          ${stateFieldHtml(state)}
           <label>Name *</label>
           <input type="text" id="dsName" placeholder="e.g. Krishna Dark Store">
           <label>District * (one Dark Store per district)</label>
@@ -278,13 +315,16 @@
     const region = document.getElementById('whRegion').value;
     const district_code = document.getElementById('whDistrict').value || null;
     if (!name || !region) { msg.style.color = '#C0392B'; msg.textContent = 'Name and region are required.'; return; }
+    const state = chosenCreateState();
+    if (!state) { msg.style.color = '#C0392B'; msg.textContent = NO_STATE_MSG; return; }
 
     msg.style.color = 'var(--g3)'; msg.textContent = 'Adding…';
     const token = await getToken();
     try {
       const res = await fetch(MANAGE_ENDPOINT, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ access_token: token, action: 'create_warehouse', name, region, district_code }),
+        // state_code (e.g. 'AP'): the state chosen in the State dropdown, shown in the form.
+        body: JSON.stringify({ access_token: token, action: 'create_warehouse', name, region, district_code, state_code: state.code }),
       });
       const result = await res.json();
       if (!res.ok) { msg.style.color = '#C0392B'; msg.textContent = result.error || 'Failed.'; return; }
@@ -300,14 +340,16 @@
     const district_code = document.getElementById('dsDistrict').value;
     const master_warehouse_id = document.getElementById('dsWarehouse').value || null;
     if (!name || !district_code) { msg.style.color = '#C0392B'; msg.textContent = 'Name and district are required.'; return; }
+    const state = chosenCreateState();
+    if (!state) { msg.style.color = '#C0392B'; msg.textContent = NO_STATE_MSG; return; }
 
     msg.style.color = 'var(--g3)'; msg.textContent = 'Adding…';
     const token = await getToken();
     try {
       const res = await fetch(MANAGE_ENDPOINT, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        // state_code (e.g. 'AP') names the state being viewed, which the district list was chosen from.
-        body: JSON.stringify({ access_token: token, action: 'create_dark_store', name, district_code, state_code: STATE.code, master_warehouse_id }),
+        // state_code (e.g. 'AP'): the state chosen in the State dropdown, which the district list belongs to.
+        body: JSON.stringify({ access_token: token, action: 'create_dark_store', name, district_code, state_code: state.code, master_warehouse_id }),
       });
       const result = await res.json();
       if (!res.ok) { msg.style.color = '#C0392B'; msg.textContent = result.error || 'Failed.'; return; }
